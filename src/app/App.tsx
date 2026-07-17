@@ -1,32 +1,25 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import {
   Send, Mic, Paperclip, Bell, Search, Settings, Moon, Sun,
   ChevronRight, MapPin, Navigation, BookOpen, AlertCircle,
   BarChart2, Calendar, Clock, CloudSun, BookMarked, CheckCircle2,
   Sparkles, GraduationCap, Bot, User, Eye, EyeOff, ArrowRight,
-  X, Zap, Shield, TrendingUp, Building2, FlaskConical, Layers,
-  MessageSquare, MoreHorizontal, Plus, Home, Users, FileText,
+  X, Zap, Shield, Building2, MessageSquare, MoreHorizontal,
+  Plus, Home, Users, FileText, Check, Trash2, ExternalLink, Filter,
+  LogOut, Edit2, Menu
 } from "lucide-react";
-
-// ─── Types ───────────────────────────────────────────────────────────────────
-
-type Screen = "login" | "dashboard";
-type MsgType = "text" | "rooms" | "library" | "attendance" | "faculty" | "complaint" | "assignment";
-
-interface Message {
-  id: number;
-  role: "user" | "ai";
-  text: string;
-  time: string;
-  type?: MsgType;
-  typing?: boolean;
-}
-
-interface Toast {
-  id: number;
-  message: string;
-  variant: "success" | "info" | "error";
-}
+import confetti from "canvas-confetti";
+import {
+  db,
+  Classroom,
+  Book,
+  FacultyMember,
+  Complaint,
+  Assignment,
+  UserProfile,
+  Notification as DBNotification,
+  ChatMessage
+} from "./db";
 
 // ─── Utilities ───────────────────────────────────────────────────────────────
 
@@ -38,435 +31,56 @@ function now() {
   return new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
 }
 
-// ─── AI Responses ─────────────────────────────────────────────────────────────
+// ─── AI Response Helper ───────────────────────────────────────────────────────
 
-const aiResponses: Record<string, { text: string; type: MsgType }> = {
-  classroom: {
-    text: "I found 3 available classrooms that fit your free hour from 1:20 PM to 2:10 PM. The closest option is highlighted.",
-    type: "rooms",
-  },
-  library: {
-    text: "Here are the search results from the university library. I've shown availability and rack locations.",
-    type: "library",
-  },
-  attendance: {
-    text: "Here's your current attendance summary across all enrolled subjects.",
-    type: "attendance",
-  },
-  faculty: {
-    text: "Here's the availability status for your department faculty members right now.",
-    type: "faculty",
-  },
-  complaint: {
-    text: "Your complaint has been submitted successfully. Here's the tracking summary.",
-    type: "complaint",
-  },
-  assignment: {
-    text: "Here are your upcoming assignments sorted by deadline urgency.",
-    type: "assignment",
-  },
-};
-
-function detectIntent(text: string): { text: string; type: MsgType } | null {
+function detectIntent(text: string): { text: string; type: string } | null {
   const t = text.toLowerCase();
-  if (t.includes("classroom") || t.includes("room") || t.includes("free hour") || t.includes("class")) return aiResponses.classroom;
-  if (t.includes("library") || t.includes("book")) return aiResponses.library;
-  if (t.includes("attendance") || t.includes("percentage")) return aiResponses.attendance;
-  if (t.includes("faculty") || t.includes("professor") || t.includes("teacher")) return aiResponses.faculty;
-  if (t.includes("complaint") || t.includes("report") || t.includes("issue")) return aiResponses.complaint;
-  if (t.includes("assignment") || t.includes("deadline") || t.includes("due")) return aiResponses.assignment;
+  if (t.includes("classroom") || t.includes("room") || t.includes("free hour") || t.includes("class")) {
+    return {
+      text: "I searched for available rooms. Here are the active classrooms for study or booking:",
+      type: "rooms",
+    };
+  }
+  if (t.includes("library") || t.includes("book") || t.includes("borrow") || t.includes("read")) {
+    return {
+      text: "Here is the search result from the university library catalogs. You can borrow direct here:",
+      type: "library",
+    };
+  }
+  if (t.includes("attendance") || t.includes("percentage") || t.includes("bunk")) {
+    return {
+      text: "Here's your current attendance sheet. Maintain at least 75% to appear in exams.",
+      type: "attendance",
+    };
+  }
+  if (t.includes("faculty") || t.includes("professor") || t.includes("teacher") || t.includes("office")) {
+    return {
+      text: "Here's the availability status of key faculty members from your department:",
+      type: "faculty",
+    };
+  }
+  if (t.includes("complaint") || t.includes("report") || t.includes("issue") || t.includes("ac not working")) {
+    return {
+      text: "I retrieved your submitted complaints. You can submit new ones from the Complaints panel.",
+      type: "complaint",
+    };
+  }
+  if (t.includes("assignment") || t.includes("deadline") || t.includes("due") || t.includes("lab")) {
+    return {
+      text: "Here are your pending assignments. Start and submit them directly.",
+      type: "assignment",
+    };
+  }
   return null;
 }
 
-// ─── Campus Illustration SVG ──────────────────────────────────────────────────
-
-function CampusIllustration() {
-  return (
-    <svg viewBox="0 0 480 360" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full max-w-md">
-      {/* Sky */}
-      <rect width="480" height="360" fill="url(#sky)" />
-      <defs>
-        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#1E3A8A" stopOpacity="0.0" />
-          <stop offset="100%" stopColor="#1E3A8A" stopOpacity="0.05" />
-        </linearGradient>
-        <linearGradient id="buildingGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.25" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0.1" />
-        </linearGradient>
-      </defs>
-
-      {/* Ground */}
-      <ellipse cx="240" cy="340" rx="220" ry="30" fill="rgba(255,255,255,0.08)" />
-
-      {/* Main Building */}
-      <rect x="120" y="160" width="240" height="160" rx="8" fill="rgba(255,255,255,0.15)" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5" />
-      {/* Building windows */}
-      {[0,1,2,3].map(col => [0,1,2].map(row => (
-        <rect key={`w-${col}-${row}`} x={140 + col*52} y={180 + row*36} width="28" height="20" rx="4"
-          fill={Math.random() > 0.4 ? "rgba(251,191,36,0.6)" : "rgba(255,255,255,0.15)"}
-          stroke="rgba(255,255,255,0.2)" strokeWidth="1" />
-      )))}
-      {/* Entrance */}
-      <rect x="200" y="270" width="80" height="50" rx="6" fill="rgba(255,255,255,0.2)" stroke="rgba(255,255,255,0.3)" strokeWidth="1.5" />
-      <rect x="220" y="288" width="16" height="32" rx="3" fill="rgba(255,255,255,0.3)" />
-      <rect x="244" y="288" width="16" height="32" rx="3" fill="rgba(255,255,255,0.3)" />
-      {/* Roof */}
-      <path d="M108 165 L240 110 L372 165 Z" fill="rgba(255,255,255,0.2)" stroke="rgba(255,255,255,0.35)" strokeWidth="1.5" />
-      <circle cx="240" cy="108" r="10" fill="rgba(251,191,36,0.7)" />
-
-      {/* Left smaller building */}
-      <rect x="20" y="210" width="90" height="110" rx="6" fill="rgba(255,255,255,0.1)" stroke="rgba(255,255,255,0.2)" strokeWidth="1" />
-      {[0,1].map(c => [0,1,2].map(r => (
-        <rect key={`lw-${c}-${r}`} x={32 + c*36} y={224 + r*28} width="20" height="15" rx="3" fill="rgba(255,255,255,0.2)" />
-      )))}
-      <rect x="42" y="280" width="30" height="40" rx="3" fill="rgba(255,255,255,0.2)" />
-
-      {/* Right smaller building */}
-      <rect x="370" y="200" width="90" height="120" rx="6" fill="rgba(255,255,255,0.1)" stroke="rgba(255,255,255,0.2)" strokeWidth="1" />
-      {[0,1].map(c => [0,1,2].map(r => (
-        <rect key={`rw-${c}-${r}`} x={382 + c*36} y={214 + r*28} width="20" height="15" rx="3" fill="rgba(255,255,255,0.2)" />
-      )))}
-      <rect x="398" y="278" width="30" height="42" rx="3" fill="rgba(255,255,255,0.2)" />
-
-      {/* Path */}
-      <path d="M180 320 Q240 310 300 320" stroke="rgba(255,255,255,0.25)" strokeWidth="4" strokeLinecap="round" fill="none" />
-      <path d="M80 340 Q240 315 400 340" stroke="rgba(255,255,255,0.15)" strokeWidth="6" strokeLinecap="round" fill="none" />
-
-      {/* Trees */}
-      {[60, 400, 90, 430].map((x, i) => (
-        <g key={`tree-${i}`}>
-          <rect x={x - 3} y={270 + (i%2)*20} width="6" height="30" fill="rgba(255,255,255,0.3)" />
-          <ellipse cx={x} cy={265 + (i%2)*20} rx="16" ry="18" fill="rgba(16,185,129,0.5)" />
-        </g>
-      ))}
-
-      {/* AI floating orbs / nodes */}
-      <circle cx="80" cy="80" r="22" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.25)" strokeWidth="1.5" />
-      <text x="80" y="86" textAnchor="middle" fontSize="18">🤖</text>
-
-      <circle cx="400" cy="60" r="22" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.25)" strokeWidth="1.5" />
-      <text x="400" y="66" textAnchor="middle" fontSize="18">📚</text>
-
-      <circle cx="50" cy="160" r="20" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.25)" strokeWidth="1.5" />
-      <text x="50" y="166" textAnchor="middle" fontSize="16">🗺</text>
-
-      <circle cx="430" cy="150" r="20" fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.25)" strokeWidth="1.5" />
-      <text x="430" y="156" textAnchor="middle" fontSize="16">📊</text>
-
-      {/* Connecting lines */}
-      <line x1="100" y1="88" x2="165" y2="165" stroke="rgba(255,255,255,0.15)" strokeWidth="1" strokeDasharray="4 4" />
-      <line x1="380" y1="74" x2="330" y2="165" stroke="rgba(255,255,255,0.15)" strokeWidth="1" strokeDasharray="4 4" />
-      <line x1="68" y1="165" x2="140" y2="210" stroke="rgba(255,255,255,0.12)" strokeWidth="1" strokeDasharray="4 4" />
-
-      {/* Students */}
-      <circle cx="190" cy="315" r="10" fill="rgba(255,255,255,0.3)" />
-      <path d="M185 325 Q190 340 195 325" fill="rgba(255,255,255,0.25)" />
-
-      <circle cx="290" cy="318" r="10" fill="rgba(255,255,255,0.3)" />
-      <path d="M285 328 Q290 342 295 328" fill="rgba(255,255,255,0.25)" />
-
-      {/* Phone/device glow */}
-      <rect x="174" y="305" width="14" height="9" rx="2" fill="rgba(251,191,36,0.5)" />
-      <rect x="276" y="310" width="12" height="7" rx="2" fill="rgba(251,191,36,0.5)" />
-
-      {/* Stars / particles */}
-      {[[30,40],[150,30],[340,25],[450,90],[460,200]].map(([x,y],i) => (
-        <circle key={`star-${i}`} cx={x} cy={y} r="2" fill="rgba(255,255,255,0.4)" />
-      ))}
-    </svg>
-  );
-}
-
-// ─── AI Result Cards ──────────────────────────────────────────────────────────
-
-function RoomCards({ dark }: { dark: boolean }) {
-  const rooms = [
-    { id: "C304", capacity: 60, available: "2:20 PM", floor: "3rd Floor, Block C", closest: true },
-    { id: "B212", capacity: 40, available: "3:10 PM", floor: "2nd Floor, Block B", closest: false },
-    { id: "A105", capacity: 80, available: "4:00 PM", floor: "1st Floor, Block A", closest: false },
-  ];
-  return (
-    <div className="flex flex-col gap-2 mt-1">
-      {rooms.map((r) => (
-        <div key={r.id} className={cn(
-          "rounded-xl border p-3 flex items-center gap-3 transition-all duration-200 hover:shadow-md",
-          dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100",
-          r.closest && "ring-2 ring-blue-500/30"
-        )}>
-          <div className={cn(
-            "w-10 h-10 rounded-xl flex items-center justify-center text-lg flex-shrink-0",
-            r.closest ? "bg-blue-100 text-blue-600" : dark ? "bg-slate-700" : "bg-slate-50"
-          )}>🏫</div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <span className={cn("text-sm font-semibold", dark ? "text-white" : "text-slate-900")}>Room {r.id}</span>
-              {r.closest && <span className="text-[10px] bg-blue-500 text-white px-1.5 py-0.5 rounded-full font-medium">Closest</span>}
-            </div>
-            <p className={cn("text-[11px] mt-0.5", dark ? "text-slate-400" : "text-slate-500")}>
-              Capacity: {r.capacity} · {r.floor}
-            </p>
-            <p className={cn("text-[11px]", dark ? "text-emerald-400" : "text-emerald-600")}>
-              Available until {r.available}
-            </p>
-          </div>
-          <button className="flex-shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors">
-            <Navigation size={11} /> Navigate
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function LibraryCards({ dark }: { dark: boolean }) {
-  const books = [
-    { title: "Operating Systems Concepts", author: "Silberschatz", rack: "C-12", available: true, emoji: "📘" },
-    { title: "Computer Networks", author: "Tanenbaum", rack: "B-08", available: false, emoji: "📗" },
-  ];
-  return (
-    <div className="flex flex-col gap-2 mt-1">
-      {books.map((b) => (
-        <div key={b.title} className={cn("rounded-xl border p-3 flex items-center gap-3 hover:shadow-md transition-all", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
-          <div className={cn("w-12 h-14 rounded-lg flex items-center justify-center text-2xl flex-shrink-0", dark ? "bg-slate-700" : "bg-slate-50")}>{b.emoji}</div>
-          <div className="flex-1 min-w-0">
-            <p className={cn("text-sm font-semibold leading-tight", dark ? "text-white" : "text-slate-900")}>{b.title}</p>
-            <p className={cn("text-[11px] mt-0.5", dark ? "text-slate-400" : "text-slate-500")}>{b.author} · Rack {b.rack}</p>
-            <span className={cn("text-[10px] font-medium px-2 py-0.5 rounded-full mt-1 inline-block",
-              b.available ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
-            )}>{b.available ? "Available" : "Checked Out"}</span>
-          </div>
-          <button disabled={!b.available} className={cn("flex-shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
-            b.available ? "bg-emerald-500 hover:bg-emerald-600 text-white" : "bg-slate-100 text-slate-400 cursor-not-allowed"
-          )}>Borrow</button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function AttendanceCard({ dark }: { dark: boolean }) {
-  const subjects = [
-    { name: "Data Structures", pct: 92, color: "#2563EB" },
-    { name: "Operating Systems", pct: 85, color: "#10B981" },
-    { name: "DBMS", pct: 78, color: "#F59E0B" },
-    { name: "Computer Networks", pct: 71, color: "#EF4444" },
-  ];
-  const overall = 87;
-  const r = 28, c = 36, dash = 2 * Math.PI * r;
-  return (
-    <div className={cn("rounded-xl border p-4 mt-1", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
-      <div className="flex items-center gap-5 mb-4">
-        <div className="relative flex-shrink-0">
-          <svg width="72" height="72" viewBox={`0 0 ${c * 2} ${c * 2}`}>
-            <circle cx={c} cy={c} r={r} fill="none" stroke={dark ? "#334155" : "#F1F5F9"} strokeWidth="8" />
-            <circle cx={c} cy={c} r={r} fill="none" stroke="#2563EB" strokeWidth="8" strokeLinecap="round"
-              strokeDasharray={`${dash * overall / 100} ${dash * (1 - overall / 100)}`}
-              strokeDashoffset={dash * 0.25} transform={`rotate(-90 ${c} ${c})`} />
-          </svg>
-          <div className="absolute inset-0 flex items-center justify-center">
-            <span className={cn("text-base font-bold", dark ? "text-white" : "text-slate-900")}>{overall}%</span>
-          </div>
-        </div>
-        <div>
-          <p className={cn("text-sm font-semibold", dark ? "text-white" : "text-slate-900")}>Overall Attendance</p>
-          <p className={cn("text-xs mt-0.5", dark ? "text-emerald-400" : "text-emerald-600")}>Above minimum (75%)</p>
-          <p className={cn("text-xs mt-1", dark ? "text-slate-400" : "text-slate-500")}>Predicted end-of-sem: 84%</p>
-        </div>
-      </div>
-      <div className="space-y-2">
-        {subjects.map((s) => (
-          <div key={s.name}>
-            <div className="flex justify-between text-[11px] mb-1">
-              <span className={dark ? "text-slate-400" : "text-slate-600"}>{s.name}</span>
-              <span className={cn("font-semibold", dark ? "text-white" : "text-slate-900")}>{s.pct}%</span>
-            </div>
-            <div className={cn("h-1.5 rounded-full", dark ? "bg-slate-700" : "bg-slate-100")}>
-              <div className="h-full rounded-full transition-all duration-700" style={{ width: `${s.pct}%`, backgroundColor: s.color }} />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function FacultyCards({ dark }: { dark: boolean }) {
-  const faculty = [
-    { name: "Dr. Rajesh Kumar", dept: "CS — Algorithms", office: "Block A, Room 201", available: true, emoji: "👨‍🏫" },
-    { name: "Prof. Meena Iyer", dept: "CS — Networks", office: "Block B, Room 105", available: false, emoji: "👩‍🏫" },
-  ];
-  return (
-    <div className="flex flex-col gap-2 mt-1">
-      {faculty.map((f) => (
-        <div key={f.name} className={cn("rounded-xl border p-3 flex items-center gap-3 hover:shadow-md transition-all", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
-          <div className={cn("w-11 h-11 rounded-full flex items-center justify-center text-2xl flex-shrink-0", dark ? "bg-slate-700" : "bg-slate-50")}>{f.emoji}</div>
-          <div className="flex-1 min-w-0">
-            <p className={cn("text-sm font-semibold", dark ? "text-white" : "text-slate-900")}>{f.name}</p>
-            <p className={cn("text-[11px]", dark ? "text-slate-400" : "text-slate-500")}>{f.dept}</p>
-            <p className={cn("text-[11px]", dark ? "text-slate-500" : "text-slate-400")}>{f.office}</p>
-          </div>
-          <span className={cn("text-[10px] font-semibold px-2 py-1 rounded-full flex-shrink-0",
-            f.available ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"
-          )}>{f.available ? "Available" : "In Class"}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function ComplaintCard({ dark }: { dark: boolean }) {
-  return (
-    <div className={cn("rounded-xl border p-4 mt-1", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
-      <div className="flex items-start justify-between mb-3">
-        <div>
-          <p className={cn("text-sm font-semibold", dark ? "text-white" : "text-slate-900")}>Complaint Submitted</p>
-          <p className={cn("text-xs mt-0.5", dark ? "text-slate-400" : "text-slate-500")}>ID: CMP-2024-0847</p>
-        </div>
-        <span className="text-[10px] font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-700">Open</span>
-      </div>
-      <div className="flex gap-3 text-xs">
-        <div className={cn("flex-1 rounded-lg p-2.5", dark ? "bg-slate-700" : "bg-slate-50")}>
-          <p className={cn("font-medium", dark ? "text-white" : "text-slate-700")}>Priority</p>
-          <p className="text-amber-600 font-semibold mt-0.5">Medium</p>
-        </div>
-        <div className={cn("flex-1 rounded-lg p-2.5", dark ? "bg-slate-700" : "bg-slate-50")}>
-          <p className={cn("font-medium", dark ? "text-white" : "text-slate-700")}>Submitted</p>
-          <p className={cn("font-semibold mt-0.5", dark ? "text-slate-300" : "text-slate-600")}>{now()}</p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function AssignmentCards({ dark }: { dark: boolean }) {
-  const assignments = [
-    { subject: "Operating Systems", title: "Process Scheduling Lab", due: "Tomorrow, 11:59 PM", priority: "High", status: "Pending", emoji: "💻" },
-    { subject: "DBMS", title: "ER Diagram — Hospital System", due: "Jul 20, 11:59 PM", priority: "Medium", status: "In Progress", emoji: "🗄" },
-    { subject: "Computer Networks", title: "TCP/IP Protocol Report", due: "Jul 22, 11:59 PM", priority: "Low", status: "Not Started", emoji: "🌐" },
-  ];
-  const pColor: Record<string, string> = { High: "bg-rose-100 text-rose-700", Medium: "bg-amber-100 text-amber-700", Low: "bg-blue-100 text-blue-700" };
-  const sColor: Record<string, string> = { Pending: "bg-slate-100 text-slate-600", "In Progress": "bg-blue-100 text-blue-700", "Not Started": "bg-rose-100 text-rose-700" };
-  return (
-    <div className="flex flex-col gap-2 mt-1">
-      {assignments.map((a) => (
-        <div key={a.title} className={cn("rounded-xl border p-3 flex items-center gap-3 hover:shadow-md transition-all", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
-          <div className={cn("w-9 h-9 rounded-xl flex items-center justify-center text-xl flex-shrink-0", dark ? "bg-slate-700" : "bg-slate-50")}>{a.emoji}</div>
-          <div className="flex-1 min-w-0">
-            <p className={cn("text-xs", dark ? "text-slate-400" : "text-slate-500")}>{a.subject}</p>
-            <p className={cn("text-sm font-medium truncate", dark ? "text-white" : "text-slate-900")}>{a.title}</p>
-            <p className={cn("text-[11px] mt-0.5", dark ? "text-slate-500" : "text-slate-400")}>Due: {a.due}</p>
-          </div>
-          <div className="flex flex-col gap-1 items-end flex-shrink-0">
-            <span className={cn("text-[10px] font-semibold px-2 py-0.5 rounded-full", pColor[a.priority])}>{a.priority}</span>
-            <span className={cn("text-[10px] font-medium px-2 py-0.5 rounded-full", sColor[a.status])}>{a.status}</span>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ─── Typing Indicator ─────────────────────────────────────────────────────────
-
-function TypingDots({ dark }: { dark: boolean }) {
-  return (
-    <div className="flex items-center gap-1 px-4 py-3">
-      {[0, 1, 2].map((i) => (
-        <span key={i} className={cn("w-2 h-2 rounded-full animate-bounce", dark ? "bg-slate-500" : "bg-slate-300")}
-          style={{ animationDelay: `${i * 0.15}s`, animationDuration: "0.8s" }} />
-      ))}
-    </div>
-  );
-}
-
-// ─── Message Bubble ───────────────────────────────────────────────────────────
-
-function MessageBubble({ msg, dark }: { msg: Message; dark: boolean }) {
-  const isAI = msg.role === "ai";
-  return (
-    <div className={cn("flex gap-3", isAI ? "flex-row" : "flex-row-reverse")}>
-      <div className={cn(
-        "w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center text-white text-xs font-bold shadow-sm",
-        isAI ? "bg-gradient-to-br from-blue-600 to-violet-600" : "bg-gradient-to-br from-emerald-500 to-teal-600"
-      )}>
-        {isAI ? <Bot size={14} /> : <User size={14} />}
-      </div>
-      <div className={cn("flex flex-col gap-1", isAI ? "items-start" : "items-end", "max-w-[85%]")}>
-        {msg.typing ? (
-          <div className={cn("rounded-2xl rounded-tl-sm border", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
-            <TypingDots dark={dark} />
-          </div>
-        ) : (
-          <>
-            <div className={cn(
-              "rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm",
-              isAI
-                ? cn("rounded-tl-sm", dark ? "bg-slate-800 border border-slate-700 text-slate-100" : "bg-white border border-slate-100 text-slate-800")
-                : "bg-blue-600 text-white rounded-tr-sm"
-            )}>
-              {msg.text}
-            </div>
-            {msg.type === "rooms" && <RoomCards dark={dark} />}
-            {msg.type === "library" && <LibraryCards dark={dark} />}
-            {msg.type === "attendance" && <AttendanceCard dark={dark} />}
-            {msg.type === "faculty" && <FacultyCards dark={dark} />}
-            {msg.type === "complaint" && <ComplaintCard dark={dark} />}
-            {msg.type === "assignment" && <AssignmentCards dark={dark} />}
-          </>
-        )}
-        <p className="text-[10px] text-slate-400 px-1">{msg.time}</p>
-      </div>
-    </div>
-  );
-}
-
-// ─── Quick Actions ────────────────────────────────────────────────────────────
-
-const ACTIONS = [
-  { emoji: "🏫", label: "Find Empty Classroom", desc: "Locate available rooms now", query: "classroom", bg: "bg-blue-50 hover:bg-blue-100 border-blue-100", icon_bg: "bg-blue-100 text-blue-600" },
-  { emoji: "📚", label: "Search Library", desc: "Find books & resources", query: "library", bg: "bg-emerald-50 hover:bg-emerald-100 border-emerald-100", icon_bg: "bg-emerald-100 text-emerald-600" },
-  { emoji: "📝", label: "Report Complaint", desc: "Submit maintenance issues", query: "complaint", bg: "bg-rose-50 hover:bg-rose-100 border-rose-100", icon_bg: "bg-rose-100 text-rose-600" },
-  { emoji: "👨‍🏫", label: "Faculty Availability", desc: "Check professor schedules", query: "faculty", bg: "bg-violet-50 hover:bg-violet-100 border-violet-100", icon_bg: "bg-violet-100 text-violet-600" },
-  { emoji: "📊", label: "Attendance Predictor", desc: "Track your attendance", query: "attendance", bg: "bg-amber-50 hover:bg-amber-100 border-amber-100", icon_bg: "bg-amber-100 text-amber-600" },
-  { emoji: "📅", label: "Assignment Reminder", desc: "Upcoming deadlines", query: "assignment", bg: "bg-cyan-50 hover:bg-cyan-100 border-cyan-100", icon_bg: "bg-cyan-100 text-cyan-600" },
-  { emoji: "🗺", label: "Campus Navigation", desc: "Find your way around", query: "classroom", bg: "bg-fuchsia-50 hover:bg-fuchsia-100 border-fuchsia-100", icon_bg: "bg-fuchsia-100 text-fuchsia-600" },
-];
-
-const SUGGESTIONS = [
-  "Find an empty classroom for 1 PM",
-  "Search for OS Concepts book",
-  "Check my attendance percentage",
-  "Is Dr. Rajesh Kumar available?",
-  "Report AC issue in Lab 201",
-  "Show upcoming assignment deadlines",
-];
-
-const INITIAL_MESSAGES: Message[] = [
-  {
-    id: 1,
-    role: "ai",
-    text: "Hello Hemanth! 👋 I'm CampusAI, your intelligent campus assistant. I can help you find empty classrooms, search library books, track attendance, locate faculty, report issues, and much more. What can I help you with today?",
-    time: "1:15 PM",
-    type: "text",
-  },
-  {
-    id: 2,
-    role: "user",
-    text: "I have a free hour from 1:20 PM to 2:10 PM.",
-    time: "1:18 PM",
-    type: "text",
-  },
-  {
-    id: 3,
-    role: "ai",
-    text: "I found 3 available classrooms that fit your free hour from 1:20 PM to 2:10 PM. The closest option is highlighted.",
-    time: "1:18 PM",
-    type: "rooms",
-  },
-];
-
 // ─── Toast System ─────────────────────────────────────────────────────────────
+
+interface Toast {
+  id: number;
+  message: string;
+  variant: "success" | "info" | "error";
+}
 
 function ToastContainer({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
   const colors: Record<string, string> = {
@@ -491,10 +105,10 @@ function ToastContainer({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id
 // ─── Login Screen ─────────────────────────────────────────────────────────────
 
 function LoginScreen({ onLogin }: { onLogin: () => void }) {
-  const [id, setId] = useState("");
-  const [pw, setPw] = useState("");
+  const [id, setId] = useState("21CSB045");
+  const [pw, setPw] = useState("password");
   const [showPw, setShowPw] = useState(false);
-  const [remember, setRemember] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<{ id?: string; pw?: string }>({});
 
@@ -513,51 +127,44 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
     if (!pw) errs.pw = "Password is required";
     if (Object.keys(errs).length) { setErrors(errs); return; }
     setLoading(true);
-    setTimeout(onLogin, 1400);
+    setTimeout(() => {
+      setLoading(false);
+      onLogin();
+    }, 1200);
   };
 
   return (
-    <div className="min-h-screen flex" style={{ fontFamily: "'Inter', system-ui, sans-serif" }}>
+    <div className="min-h-screen flex bg-slate-905" style={{ fontFamily: "'Inter', system-ui, sans-serif" }}>
       {/* Left Panel */}
       <div className="hidden lg:flex flex-col w-[52%] bg-gradient-to-br from-[#1E40AF] via-[#2563EB] to-[#7C3AED] relative overflow-hidden">
-        {/* Background decoration */}
         <div className="absolute inset-0 overflow-hidden">
           <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-white/5 blur-3xl" />
           <div className="absolute top-1/2 -right-32 w-80 h-80 rounded-full bg-violet-400/10 blur-3xl" />
           <div className="absolute -bottom-16 left-1/4 w-64 h-64 rounded-full bg-blue-300/10 blur-3xl" />
-          {/* Grid overlay */}
           <div className="absolute inset-0 opacity-5"
             style={{ backgroundImage: "linear-gradient(rgba(255,255,255,0.5) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.5) 1px, transparent 1px)", backgroundSize: "40px 40px" }} />
         </div>
 
-        <div className="relative z-10 flex flex-col h-full p-12">
-          {/* Logo */}
-          <div className="flex items-center gap-3 mb-12">
+        <div className="relative z-10 flex flex-col h-full p-12 justify-between">
+          <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-lg">
               <Sparkles size={20} className="text-white" />
             </div>
             <span className="text-white text-xl font-bold tracking-tight">CampusAI</span>
           </div>
 
-          {/* Heading */}
-          <div className="mb-8">
+          <div className="my-auto py-8">
             <h1 className="text-4xl xl:text-5xl font-bold text-white leading-tight mb-4">
               Your AI-Powered<br />
               <span className="text-blue-200">Smart Campus</span><br />
               Assistant
             </h1>
             <p className="text-blue-200 text-base leading-relaxed max-w-sm">
-              One intelligent interface for everything on campus — classrooms, library, attendance, faculty, and more.
+              One unified, intelligent interface for everything on campus — classrooms, library books, attendance management, faculty slots, complaints registration, and submission tracking.
             </p>
           </div>
 
-          {/* Illustration */}
-          <div className="flex-1 flex items-center justify-center -mx-4">
-            <CampusIllustration />
-          </div>
-
-          {/* Features */}
-          <div className="mt-6 grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2.5">
             {features.map((f, i) => (
               <div key={i} className="flex items-center gap-2.5 bg-white/10 backdrop-blur-sm rounded-xl px-3 py-2.5">
                 <div className="text-blue-200 flex-shrink-0">{f.icon}</div>
@@ -570,7 +177,6 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
 
       {/* Right Panel */}
       <div className="flex-1 flex flex-col items-center justify-center bg-[#F8FAFC] p-8 lg:p-12">
-        {/* Mobile logo */}
         <div className="lg:hidden flex items-center gap-2.5 mb-10">
           <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center">
             <Sparkles size={18} className="text-white" />
@@ -579,7 +185,6 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
         </div>
 
         <div className="w-full max-w-md">
-          {/* Card */}
           <div className="bg-white rounded-2xl shadow-xl shadow-slate-200/60 border border-slate-100 p-8">
             <div className="mb-7">
               <div className="w-12 h-12 rounded-2xl bg-blue-600 flex items-center justify-center mb-5 shadow-lg shadow-blue-200">
@@ -590,7 +195,6 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Student ID */}
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">Student ID</label>
                 <input
@@ -607,7 +211,6 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
                 {errors.id && <p className="text-xs text-rose-600 mt-1">{errors.id}</p>}
               </div>
 
-              {/* Password */}
               <div>
                 <div className="flex justify-between items-center mb-1.5">
                   <label className="block text-sm font-medium text-slate-700">Password</label>
@@ -633,7 +236,6 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
                 {errors.pw && <p className="text-xs text-rose-600 mt-1">{errors.pw}</p>}
               </div>
 
-              {/* Remember me */}
               <div className="flex items-center gap-2.5">
                 <button type="button" onClick={() => setRemember(v => !v)}
                   className={cn("w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all duration-200 flex-shrink-0",
@@ -644,7 +246,6 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
                 <span className="text-sm text-slate-600">Remember me for 30 days</span>
               </div>
 
-              {/* Submit */}
               <button type="submit" disabled={loading}
                 className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-200 shadow-md shadow-blue-200 hover:shadow-lg hover:shadow-blue-300 disabled:opacity-70 mt-2">
                 {loading ? (
@@ -659,75 +260,337 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
             </form>
           </div>
 
-          {/* Security note */}
           <div className="mt-5 flex items-center justify-center gap-2 text-slate-400">
             <Shield size={14} />
             <p className="text-xs">Secure login using your university credentials</p>
           </div>
         </div>
       </div>
-
-      <style>{`
-        @keyframes slideInUp {
-          from { transform: translateY(16px); opacity: 0; }
-          to { transform: translateY(0); opacity: 1; }
-        }
-      `}</style>
     </div>
   );
 }
 
 // ─── Dashboard Screen ─────────────────────────────────────────────────────────
 
-function DashboardScreen({ dark, setDark }: { dark: boolean; setDark: (v: boolean) => void }) {
-  const [messages, setMessages] = useState<Message[]>(INITIAL_MESSAGES);
+export type AppTab = "Dashboard" | "Classrooms" | "Library" | "Faculty" | "Assignments" | "Complaints";
+
+export default function App() {
+  const [screen, setScreen] = useState<"login" | "dashboard">("login");
+  const [dark, setDark] = useState(false);
+
+  return screen === "login"
+    ? <LoginScreen onLogin={() => setScreen("dashboard")} />
+    : <DashboardScreen dark={dark} setDark={setDark} onLogout={() => setScreen("login")} />;
+}
+
+function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: (v: boolean) => void; onLogout: () => void }) {
+  // DB-backed states
+  const [userProfile, setUserProfile] = useState<UserProfile>(() => db.getUserProfile());
+  const [classrooms, setClassrooms] = useState<Classroom[]>(() => db.getClassrooms());
+  const [books, setBooks] = useState<Book[]>(() => db.getBooks());
+  const [faculty, setFaculty] = useState<FacultyMember[]>(() => db.getFaculty());
+  const [complaints, setComplaints] = useState<Complaint[]>(() => db.getComplaints());
+  const [assignments, setAssignments] = useState<Assignment[]>(() => db.getAssignments());
+  const [notifications, setNotifications] = useState<DBNotification[]>(() => db.getNotifications());
+  const [messages, setMessages] = useState<ChatMessage[]>(() => db.getChatHistory());
+
+  // Custom Editable Hero Sub-Message
+  const [heroMessage, setHeroMessage] = useState<string>(() => {
+    return localStorage.getItem("campus_ai_hero_msg") || 
+      "Your database-backed university companion. Ask the chatbot anything or navigate tabs to manage records.";
+  });
+
+  // Interactive UI states
+  const [activeTab, setActiveTab] = useState<AppTab>("Dashboard");
   const [input, setInput] = useState("");
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [activeNav, setActiveNav] = useState("Dashboard");
   const [searchOpen, setSearchOpen] = useState(false);
-  const endRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  let nextId = useRef(100);
+  const [searchQuery, setSearchQuery] = useState("");
+  
+  // Menu dropdowns & editing states
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
+  const [editingHero, setEditingHero] = useState(false);
+  const [tempHeroMsg, setTempHeroMsg] = useState(heroMessage);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  // Modals state
+  const [navRoom, setNavRoom] = useState<Classroom | null>(null);
+  const [bookingFaculty, setBookingFaculty] = useState<FacultyMember | null>(null);
+  const [submittingAssignment, setSubmittingAssignment] = useState<Assignment | null>(null);
+  const [viewingAssignment, setViewingAssignment] = useState<Assignment | null>(null);
+
+  // Click outside listener for dropdowns
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  // Time ticker
   const [time, setTime] = useState(new Date());
-  useEffect(() => { const id = setInterval(() => setTime(new Date()), 1000); return () => clearInterval(id); }, []);
+  useEffect(() => {
+    const timer = setInterval(() => setTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   const timeStr = time.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
   const dateStr = time.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  const endRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Sync scroll on chat history change
+  useEffect(() => {
+    if (activeTab === "Dashboard") {
+      endRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, activeTab]);
+
+  // Sync chat history to localStorage
+  useEffect(() => {
+    db.saveChatHistory(messages);
+  }, [messages]);
+
+  const refreshDbStates = useCallback(() => {
+    setUserProfile(db.getUserProfile());
+    setClassrooms(db.getClassrooms());
+    setBooks(db.getBooks());
+    setFaculty(db.getFaculty());
+    setComplaints(db.getComplaints());
+    setAssignments(db.getAssignments());
+    setNotifications(db.getNotifications());
+  }, []);
 
   const addToast = useCallback((message: string, variant: Toast["variant"] = "success") => {
-    const id = nextId.current++;
+    const id = Date.now() + Math.random();
     setToasts(p => [...p, { id, message, variant }]);
     setTimeout(() => setToasts(p => p.filter(t => t.id !== id)), 3500);
   }, []);
 
-  const sendMessage = useCallback((text?: string) => {
-    const t = (text ?? input).trim();
-    if (!t) return;
-    const id1 = nextId.current++;
-    const id2 = nextId.current++;
-    const id3 = nextId.current++;
-    const userMsg: Message = { id: id1, role: "user", text: t, time: now(), type: "text" };
-    const typing: Message = { id: id2, role: "ai", text: "", time: now(), typing: true };
-    setMessages(p => [...p, userMsg, typing]);
-    setInput("");
-    const intent = detectIntent(t);
-    setTimeout(() => {
-      setMessages(p => p.filter(m => m.id !== id2));
-      const ai: Message = {
-        id: id3,
-        role: "ai",
-        text: intent?.text ?? "I'm processing your request. Let me check the campus systems for you and get back shortly.",
-        time: now(),
-        type: intent?.type ?? "text",
-      };
-      setMessages(p => [...p, ai]);
-    }, 1600);
-  }, [input]);
+  // Profile save changes handler
+  const handleSaveProfile = (updatedProfile: UserProfile) => {
+    localStorage.setItem("campus_ai_user", JSON.stringify(updatedProfile));
+    setUserProfile(updatedProfile);
+    refreshDbStates();
+    addToast("Profile details updated successfully!", "success");
+    setProfileEditOpen(false);
+  };
 
+  // Hero sub-message save handler
+  const handleSaveHeroMessage = () => {
+    localStorage.setItem("campus_ai_hero_msg", tempHeroMsg);
+    setHeroMessage(tempHeroMsg);
+    setEditingHero(false);
+    addToast("Hero sub-message customized!", "success");
+  };
+
+  // Database actions wrapped with refresh & alerts
+  const handleBookRoom = useCallback((id: string) => {
+    const room = classrooms.find(r => r.id === id);
+    if (!room) return;
+    if (room.isBooked) {
+      db.releaseClassroom(id);
+      addToast(`Booking cancelled for Room ${id}`, "info");
+    } else {
+      db.bookClassroom(id);
+      addToast(`Successfully booked Room ${id}`, "success");
+      confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
+    }
+    refreshDbStates();
+  }, [classrooms, refreshDbStates, addToast]);
+
+  const handleBorrowBook = useCallback((id: string) => {
+    const book = books.find(b => b.id === id);
+    if (!book) return;
+    if (book.available) {
+      db.borrowBook(id);
+      addToast(`Borrowed '${book.title}' successfully!`, "success");
+      confetti({ particleCount: 40, spread: 50, origin: { y: 0.8 } });
+    } else {
+      db.returnBook(id);
+      addToast(`Returned '${book.title}' successfully!`, "success");
+    }
+    refreshDbStates();
+  }, [books, refreshDbStates, addToast]);
+
+  const handleCreateAppointment = useCallback((facultyId: string, timeSlot: string, purpose: string) => {
+    db.bookAppointment(facultyId, timeSlot, purpose);
+    addToast("Appointment request submitted!", "success");
+    setBookingFaculty(null);
+    refreshDbStates();
+  }, [refreshDbStates, addToast]);
+
+  const handleCancelAppointment = useCallback((facultyId: string, aptId: string) => {
+    db.cancelAppointment(facultyId, aptId);
+    addToast("Appointment request cancelled", "info");
+    refreshDbStates();
+  }, [refreshDbStates, addToast]);
+
+  const handleStartAssignment = useCallback((id: string) => {
+    db.updateAssignmentStatus(id, "In Progress");
+    addToast("Assignment marked In Progress", "info");
+    refreshDbStates();
+  }, [refreshDbStates, addToast]);
+
+  const handleSubmitAssignmentText = useCallback((id: string, text: string) => {
+    db.submitAssignment(id, text);
+    setSubmittingAssignment(null);
+    addToast("Assignment submitted successfully!", "success");
+    confetti({ particleCount: 60, spread: 80 });
+
+    // Mock grade feedback loop after 4 seconds
+    setTimeout(() => {
+      db.updateAssignmentStatus(id, "Completed");
+      db.addNotification(
+        "Assignment Graded!",
+        `Your submission for '${assignments.find(a => a.id === id)?.title}' has been evaluated: A+ (10/10).`,
+        "success"
+      );
+      refreshDbStates();
+      addToast("New grade notification received!", "info");
+    }, 4500);
+
+    refreshDbStates();
+  }, [assignments, refreshDbStates, addToast]);
+
+  const handleAddComplaintSubmit = useCallback((title: string, category: string, location: string, priority: "Low" | "Medium" | "High", desc: string) => {
+    const created = db.addComplaint(title, category, location, priority, desc);
+    addToast(`Complaint ${created.id} registered!`, "success");
+    refreshDbStates();
+
+    // Mock status update after 6 seconds
+    setTimeout(() => {
+      db.addComplaintUpdate(created.id, "In Progress", "Technician assigned. Inspection scheduled for tomorrow morning.", "In Progress" as any);
+      refreshDbStates();
+    }, 6000);
+  }, [refreshDbStates, addToast]);
+
+  const handleResetApp = useCallback(() => {
+    db.resetAll();
+    refreshDbStates();
+    const cleanUser = db.getUserProfile();
+    setUserProfile(cleanUser);
+    localStorage.removeItem("campus_ai_hero_msg");
+    setHeroMessage("Your database-backed university companion. Ask the chatbot anything or navigate tabs to manage records.");
+    setMessages(db.getChatHistory());
+    setSettingsOpen(false);
+    addToast("Database reset to defaults", "info");
+  }, [refreshDbStates, addToast]);
+
+  // Chat engine
+  const handleSendMessage = useCallback((text?: string) => {
+    const query = (text ?? input).trim();
+    if (!query) return;
+
+    const userMsgId = Date.now();
+    const userMsg: ChatMessage = {
+      id: userMsgId,
+      role: "user",
+      text: query,
+      time: now(),
+      type: "text"
+    };
+
+    const aiTypingId = userMsgId + 1;
+    const aiTyping: ChatMessage = {
+      id: aiTypingId,
+      role: "ai",
+      text: "",
+      time: now(),
+      typing: true
+    };
+
+    setMessages(prev => [...prev, userMsg, aiTyping]);
+    setInput("");
+
+    // Simulate AI thinking and reply
+    const intent = detectIntent(query);
+    
+    // Check if the query is a command to act on something
+    let mutatedText = "";
+    const lowerQ = query.toLowerCase();
+    
+    // Custom chat borrow command
+    if (lowerQ.includes("borrow")) {
+      const target = books.find(b => lowerQ.includes(b.title.toLowerCase()) || lowerQ.includes(b.id.toLowerCase()));
+      if (target) {
+        if (target.available) {
+          db.borrowBook(target.id);
+          mutatedText = `I have updated our library records and borrowed '${target.title}' for you. Check 'Library' tab.`;
+        } else {
+          mutatedText = `'${target.title}' is already borrowed. You can reserve it or ask when it returns.`;
+        }
+        refreshDbStates();
+      }
+    }
+    
+    // Custom chat booking command
+    if (lowerQ.includes("book") && (lowerQ.includes("room") || lowerQ.includes("classroom"))) {
+      const target = classrooms.find(r => lowerQ.includes(r.id.toLowerCase()));
+      if (target) {
+        if (!target.isBooked) {
+          db.bookClassroom(target.id);
+          mutatedText = `I have reserved Room ${target.id} for you. It's now booked.`;
+        } else {
+          mutatedText = `Room ${target.id} is currently occupied.`;
+        }
+        refreshDbStates();
+      }
+    }
+
+    setTimeout(() => {
+      setMessages(prev => {
+        const filtered = prev.filter(m => m.id !== aiTypingId);
+        const aiMsg: ChatMessage = {
+          id: Date.now() + 2,
+          role: "ai",
+          text: mutatedText || (intent?.text ?? "I've checked the database for you. Let me know if you would like me to book rooms, check out books, or file maintenance complaints!"),
+          time: now(),
+          type: intent?.type || "text"
+        };
+        return [...filtered, aiMsg];
+      });
+    }, 1500);
+  }, [input, books, classrooms, refreshDbStates]);
+
+  // Global search suggestions matches
+  const searchResults = useMemo(() => {
+    if (!searchQuery.trim()) return null;
+    const q = searchQuery.toLowerCase();
+    
+    const matchedClassrooms = classrooms.filter(r => r.id.toLowerCase().includes(q) || r.block.toLowerCase().includes(q));
+    const matchedBooks = books.filter(b => b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q));
+    const matchedFaculty = faculty.filter(f => f.name.toLowerCase().includes(q) || f.dept.toLowerCase().includes(q));
+    const matchedAssignments = assignments.filter(a => a.title.toLowerCase().includes(q) || a.subject.toLowerCase().includes(q));
+
+    return {
+      classrooms: matchedClassrooms,
+      books: matchedBooks,
+      faculty: matchedFaculty,
+      assignments: matchedAssignments
+    };
+  }, [searchQuery, classrooms, books, faculty, assignments]);
+
+  const handleSearchResultClick = (tab: AppTab, queryVal?: string) => {
+    setActiveTab(tab);
+    setSearchQuery("");
+    setSearchOpen(false);
+    if (queryVal) {
+      addToast(`Navigated to ${tab} matching: ${queryVal}`, "info");
+    }
+  };
+
+  // UI styling classes based on theme
   const bg = dark ? "bg-slate-900" : "bg-[#F8FAFC]";
-  const card = dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100";
+  const card = dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100 shadow-sm";
   const txt = dark ? "text-slate-100" : "text-slate-900";
   const sub = dark ? "text-slate-400" : "text-slate-500";
   const muted = dark ? "text-slate-500" : "text-slate-400";
@@ -735,74 +598,156 @@ function DashboardScreen({ dark, setDark }: { dark: boolean; setDark: (v: boolea
   const inputBg = dark ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900";
 
   const navItems = [
-    { label: "Dashboard", icon: <Home size={16} /> },
-    { label: "Classrooms", icon: <Building2 size={16} /> },
-    { label: "Library", icon: <BookOpen size={16} /> },
-    { label: "Faculty", icon: <Users size={16} /> },
-    { label: "Reports", icon: <FileText size={16} /> },
+    { label: "Dashboard" as AppTab, icon: <Home size={16} /> },
+    { label: "Classrooms" as AppTab, icon: <Building2 size={16} /> },
+    { label: "Library" as AppTab, icon: <BookOpen size={16} /> },
+    { label: "Faculty" as AppTab, icon: <Users size={16} /> },
+    { label: "Assignments" as AppTab, icon: <Calendar size={16} /> },
+    { label: "Complaints" as AppTab, icon: <AlertCircle size={16} /> },
   ];
 
-  const sidebarSummary = [
-    { icon: <GraduationCap size={15} />, label: "Today's Classes", value: "4 classes", sub: "Next: Data Structures 2:10 PM", color: "text-blue-600 bg-blue-50" },
-    { icon: <BarChart2 size={15} />, label: "Attendance", value: "87%", sub: "Above minimum threshold", color: "text-emerald-600 bg-emerald-50" },
-    { icon: <Calendar size={15} />, label: "Assignments Due", value: "3 pending", sub: "OS Assignment — Tomorrow", color: "text-amber-600 bg-amber-50" },
-    { icon: <BookMarked size={15} />, label: "Library Books", value: "2 books", sub: "Return by July 20", color: "text-violet-600 bg-violet-50" },
-    { icon: <AlertCircle size={15} />, label: "Open Complaints", value: "1 open", sub: "AC issue Lab 201 — Pending", color: "text-rose-600 bg-rose-50" },
-  ];
-
-  const upcoming = [
-    { label: "OS Internal Exam", date: "Jul 17", emoji: "📝", priority: "High" },
-    { label: "Library Book Return", date: "Jul 20", emoji: "📚", priority: "Medium" },
-    { label: "CN Project Demo", date: "Jul 21", emoji: "🖥", priority: "Medium" },
-    { label: "DBMS Assignment", date: "Jul 22", emoji: "🗄", priority: "Low" },
-  ];
+  const unreadNotifsCount = notifications.filter(n => !n.read).length;
 
   return (
-    <div className={cn("min-h-screen flex flex-col", bg)} style={{ fontFamily: "'Inter', system-ui, sans-serif" }}>
-      {/* Header */}
+    <div className={cn("min-h-screen flex flex-col transition-colors duration-200", bg)} style={{ fontFamily: "'Inter', system-ui, sans-serif" }}>
+      
+      {/* ─── Header ───────────────────────────────────────────────────────────── */}
       <header className={cn(
         "sticky top-0 z-40 border-b",
         dark ? "bg-slate-900/90 border-slate-800 backdrop-blur-md" : "bg-white/80 border-slate-100 backdrop-blur-md shadow-sm"
       )}>
         <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-4">
-          {/* Logo */}
-          <div className="flex items-center gap-2.5 flex-shrink-0">
-            <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center shadow-md shadow-blue-200">
-              <Sparkles size={15} className="text-white" />
+          
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {/* Hamburger for mobile navigation support */}
+            <button 
+              onClick={() => setMobileMenuOpen(true)}
+              className="xl:hidden w-9 h-9 rounded-xl flex items-center justify-center transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-350 mr-1"
+              title="Open Navigation"
+            >
+              <Menu size={18} />
+            </button>
+            
+            <div className="flex items-center gap-2.5 cursor-pointer" onClick={() => setActiveTab("Dashboard")}>
+              <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center shadow-md shadow-blue-200">
+                <Sparkles size={15} className="text-white" />
+              </div>
+              <span className={cn("text-lg font-bold tracking-tight", txt)}>
+                Campus<span className="text-blue-600">AI</span>
+              </span>
             </div>
-            <span className={cn("text-lg font-bold tracking-tight", txt)}>
-              Campus<span className="text-blue-600">AI</span>
-            </span>
           </div>
 
-          {/* Nav */}
+          {/* Navigation Menu - Hidden on screens below xl (1280px) to prevent overlap */}
           <nav className="hidden xl:flex items-center gap-1">
             {navItems.map((n) => (
-              <button key={n.label} onClick={() => setActiveNav(n.label)}
+              <button key={n.label} onClick={() => setActiveTab(n.label)}
                 className={cn(
-                  "flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium transition-all duration-150",
-                  activeNav === n.label
+                  "flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150",
+                  activeTab === n.label
                     ? "bg-blue-600 text-white shadow-sm"
-                    : dark ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800" : "text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+                    : dark ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800" : "text-slate-650 hover:text-slate-950 hover:bg-slate-100"
                 )}>
                 {n.icon}{n.label}
               </button>
             ))}
           </nav>
 
-          {/* Right controls */}
+          {/* Header Controls */}
           <div className="flex items-center gap-2">
-            {/* Search */}
-            <div className={cn(
-              "hidden md:flex items-center gap-2 px-3 py-2 rounded-xl border text-sm transition-all duration-200 cursor-text",
-              searchOpen ? "w-56" : "w-40",
-              dark ? "bg-slate-800 border-slate-700 text-slate-400" : "bg-slate-50 border-slate-200 text-slate-400"
-            )} onClick={() => { setSearchOpen(true); }}>
-              <Search size={14} className="flex-shrink-0" />
-              <span className="text-xs">Search campus…</span>
+            
+            {/* Global Search Bar */}
+            <div className="relative hidden md:block">
+              <div className={cn(
+                "flex items-center gap-2 px-3 py-2 rounded-xl border text-sm transition-all duration-200 cursor-text",
+                searchOpen ? "w-64 ring-2 ring-blue-500/20 border-blue-500" : "w-44",
+                dark ? "bg-slate-800 border-slate-700 text-slate-200" : "bg-slate-50 border-slate-200 text-slate-800"
+              )}>
+                <Search size={14} className="text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search campus..."
+                  value={searchQuery}
+                  onChange={(e) => { setSearchQuery(e.target.value); setSearchOpen(true); }}
+                  onFocus={() => setSearchOpen(true)}
+                  className="bg-transparent border-none outline-none text-xs w-full"
+                />
+                {searchQuery && (
+                  <button onClick={() => { setSearchQuery(""); setSearchOpen(false); }} className="text-slate-400 hover:text-slate-600">
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+
+              {/* Search Results Dropdown */}
+              {searchOpen && searchResults && (
+                <div className={cn("absolute right-0 mt-2 w-80 rounded-2xl shadow-xl border p-4 z-50 overflow-y-auto max-h-96", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+                  <div className="flex justify-between items-center mb-3">
+                    <span className={cn("text-xs font-bold uppercase tracking-wider", muted)}>Search Results</span>
+                    <button onClick={() => setSearchOpen(false)} className={cn("text-xs", muted)}><X size={14} /></button>
+                  </div>
+                  <div className="space-y-4">
+                    {/* Classrooms */}
+                    {searchResults.classrooms.length > 0 && (
+                      <div>
+                        <p className={cn("text-[10px] font-semibold mb-1 uppercase tracking-wider", muted)}>Classrooms</p>
+                        {searchResults.classrooms.map(r => (
+                          <div key={r.id} onClick={() => handleSearchResultClick("Classrooms", r.id)}
+                            className={cn("p-1.5 rounded-lg text-xs cursor-pointer flex justify-between", dark ? "hover:bg-slate-750" : "hover:bg-slate-50")}>
+                            <span className={txt}>Room {r.id} ({r.block})</span>
+                            <span className={r.isBooked ? "text-rose-500" : "text-emerald-500"}>{r.isBooked ? "Booked" : "Available"}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {/* Books */}
+                    {searchResults.books.length > 0 && (
+                      <div>
+                        <p className={cn("text-[10px] font-semibold mb-1 uppercase tracking-wider", muted)}>Library Books</p>
+                        {searchResults.books.map(b => (
+                          <div key={b.id} onClick={() => handleSearchResultClick("Library", b.title)}
+                            className={cn("p-1.5 rounded-lg text-xs cursor-pointer flex justify-between", dark ? "hover:bg-slate-750" : "hover:bg-slate-50")}>
+                            <span className={cn("truncate max-w-[180px]", txt)}>{b.title}</span>
+                            <span className={muted}>{b.author}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {/* Faculty */}
+                    {searchResults.faculty.length > 0 && (
+                      <div>
+                        <p className={cn("text-[10px] font-semibold mb-1 uppercase tracking-wider", muted)}>Faculty</p>
+                        {searchResults.faculty.map(f => (
+                          <div key={f.id} onClick={() => handleSearchResultClick("Faculty", f.name)}
+                            className={cn("p-1.5 rounded-lg text-xs cursor-pointer flex justify-between", dark ? "hover:bg-slate-750" : "hover:bg-slate-50")}>
+                            <span className={txt}>{f.name}</span>
+                            <span className={f.available ? "text-emerald-500" : "text-rose-500"}>{f.available ? "Free" : "Busy"}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {/* Assignments */}
+                    {searchResults.assignments.length > 0 && (
+                      <div>
+                        <p className={cn("text-[10px] font-semibold mb-1 uppercase tracking-wider", muted)}>Assignments</p>
+                        {searchResults.assignments.map(a => (
+                          <div key={a.id} onClick={() => handleSearchResultClick("Assignments", a.title)}
+                            className={cn("p-1.5 rounded-lg text-xs cursor-pointer flex justify-between", dark ? "hover:bg-slate-750" : "hover:bg-slate-50")}>
+                            <span className={cn("truncate max-w-[180px]", txt)}>{a.title}</span>
+                            <span className={muted}>{a.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {Object.values(searchResults).every(arr => arr.length === 0) && (
+                      <p className="text-center text-xs text-slate-400 py-3">No matching records found.</p>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Dark mode */}
+            {/* Dark Mode Theme Switcher */}
             <button onClick={() => setDark(!dark)}
               className={cn("w-9 h-9 rounded-xl flex items-center justify-center transition-colors",
                 dark ? "bg-slate-800 text-amber-400 hover:bg-slate-700" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
@@ -810,230 +755,844 @@ function DashboardScreen({ dark, setDark }: { dark: boolean; setDark: (v: boolea
               {dark ? <Sun size={16} /> : <Moon size={16} />}
             </button>
 
-            {/* Notifications */}
-            <button onClick={() => addToast("You have 3 new notifications", "info")}
-              className={cn("relative w-9 h-9 rounded-xl flex items-center justify-center transition-colors",
+            {/* Notification Bell with Isolated Relative Dropdown Wrapper */}
+            <div className="relative">
+              <button onClick={() => setNotifOpen(!notifOpen)}
+                className={cn("relative w-9 h-9 rounded-xl flex items-center justify-center transition-colors",
+                  dark ? "bg-slate-800 text-slate-400 hover:bg-slate-700" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}>
+                <Bell size={16} />
+                {unreadNotifsCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-rose-500 rounded-full ring-2 ring-white animate-pulse" />
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className={cn("absolute right-0 mt-2 w-80 rounded-2xl shadow-xl border p-4 z-50", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+                  <div className="flex justify-between items-center mb-3">
+                    <h4 className={cn("text-xs font-bold uppercase tracking-wider", txt)}>Notifications</h4>
+                    <div className="flex gap-2">
+                      <button onClick={() => { db.clearNotifications(); refreshDbStates(); addToast("Cleared notifications", "info"); }} className="text-[10px] text-rose-500 hover:underline">Clear all</button>
+                      <button onClick={() => setNotifOpen(false)} className={cn("text-[10px]", muted)}>Close</button>
+                    </div>
+                  </div>
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto scrollbar-none">
+                    {notifications.length === 0 ? (
+                      <p className="text-center text-xs text-slate-400 py-4">No new alerts.</p>
+                    ) : (
+                      notifications.map(n => (
+                        <div key={n.id} onClick={() => { db.markNotificationRead(n.id); refreshDbStates(); }}
+                          className={cn("p-2.5 rounded-xl border text-left cursor-pointer transition-all hover:bg-slate-50 dark:hover:bg-slate-700/50",
+                            n.read ? "opacity-60 border-slate-100 dark:border-slate-850" : "border-blue-100 bg-blue-50/20 dark:bg-slate-750/30"
+                          )}>
+                          <div className="flex justify-between items-center mb-1">
+                            <span className={cn("text-xs font-semibold", txt)}>{n.title}</span>
+                            <span className={cn("text-[9px]", muted)}>{n.date}</span>
+                          </div>
+                          <p className={cn("text-[11px] leading-tight", sub)}>{n.message}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Settings Gear - Opens settings modal */}
+            <button onClick={() => setSettingsOpen(true)}
+              className={cn("w-9 h-9 rounded-xl flex items-center justify-center transition-colors",
                 dark ? "bg-slate-800 text-slate-400 hover:bg-slate-700" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               )}>
-              <Bell size={16} />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-emerald-500 rounded-full ring-2 ring-white" />
-            </button>
-
-            {/* Settings */}
-            <button className={cn("w-9 h-9 rounded-xl flex items-center justify-center transition-colors",
-              dark ? "bg-slate-800 text-slate-400 hover:bg-slate-700" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-            )}>
               <Settings size={16} />
             </button>
 
-            {/* Avatar */}
-            <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200 dark:border-slate-700">
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center text-white text-sm font-bold shadow">H</div>
-              <div className="hidden md:block">
-                <p className={cn("text-sm font-semibold leading-none", txt)}>Hemanth</p>
-                <p className={cn("text-[11px] leading-none mt-0.5", muted)}>CSE · 3rd Year</p>
+            {/* Profile Dropdown Module */}
+            <div className="relative" ref={dropdownRef}>
+              <div 
+                onClick={() => setProfileMenuOpen(!profileMenuOpen)}
+                className={cn("flex items-center gap-2.5 pl-2 border-l border-slate-200 dark:border-slate-700 cursor-pointer p-1 rounded-lg transition-colors hover:bg-slate-100 dark:hover:bg-slate-800")}
+                title="Account Menu"
+              >
+                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center text-white text-sm font-bold shadow-md transform transition-transform hover:scale-105">
+                  {userProfile.avatar}
+                </div>
+                <div className="hidden md:block text-left">
+                  <p className={cn("text-sm font-semibold leading-none", txt)}>{userProfile.name}</p>
+                  <p className={cn("text-[10px] leading-none mt-0.5", muted)}>{userProfile.id}</p>
+                </div>
               </div>
+
+              {/* Profile Dropdown List */}
+              {profileMenuOpen && (
+                <div className={cn("absolute right-0 mt-2 w-56 rounded-2xl shadow-2xl border p-2 z-[60] text-left animate-slide-in", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+                  <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800">
+                    <p className={cn("text-xs font-bold leading-tight", txt)}>{userProfile.name}</p>
+                    <p className={cn("text-[10px] text-slate-400")}>{userProfile.email}</p>
+                    <p className={cn("text-[9px] font-semibold mt-1 text-blue-500 bg-blue-500/10 px-1.5 py-0.5 rounded inline-block")}>
+                      {userProfile.dept}
+                    </p>
+                  </div>
+                  
+                  <div className="p-1 space-y-0.5 mt-1">
+                    <button 
+                      onClick={() => { setProfileEditOpen(true); setProfileMenuOpen(false); }}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors", dark ? "hover:bg-slate-700 text-slate-350" : "hover:bg-slate-50 text-slate-750")}
+                    >
+                      <User size={13} /> View & Edit Profile
+                    </button>
+                    
+                    <button 
+                      onClick={() => { setSettingsOpen(true); setProfileMenuOpen(false); }}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors", dark ? "hover:bg-slate-700 text-slate-350" : "hover:bg-slate-50 text-slate-750")}
+                    >
+                      <Settings size={13} /> System Preferences
+                    </button>
+                    
+                    <button 
+                      onClick={() => { handleResetApp(); setProfileMenuOpen(false); }}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors text-rose-500", dark ? "hover:bg-rose-950/20" : "hover:bg-rose-50")}
+                    >
+                      <Trash2 size={13} /> Reset Databases
+                    </button>
+                    
+                    <div className="h-px bg-slate-100 dark:bg-slate-800 my-1" />
+                    
+                    <button 
+                      onClick={() => { setProfileMenuOpen(false); onLogout(); }}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30")}
+                    >
+                      <LogOut size={13} /> Sign Out Account
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
+
           </div>
         </div>
       </header>
 
-      {/* Body */}
+      {/* ─── Body Layout ──────────────────────────────────────────────────────── */}
       <div className="flex-1 max-w-[1440px] mx-auto w-full px-6 py-6 grid grid-cols-1 xl:grid-cols-[1fr_300px] gap-6">
-        {/* Left */}
-        <div className="flex flex-col gap-5 min-w-0">
-          {/* Hero */}
-          <div className="relative rounded-2xl overflow-hidden bg-gradient-to-br from-blue-600 via-blue-700 to-violet-700 p-7 text-white">
-            <div className="absolute inset-0 overflow-hidden">
-              <div className="absolute -top-12 -right-12 w-48 h-48 rounded-full bg-white/5 blur-2xl" />
-              <div className="absolute -bottom-8 left-12 w-40 h-40 rounded-full bg-violet-400/20 blur-3xl" />
-              <div className="absolute inset-0 opacity-5"
-                style={{ backgroundImage: "radial-gradient(circle at 1px 1px, rgba(255,255,255,0.4) 1px, transparent 0)", backgroundSize: "28px 28px" }} />
-            </div>
-            <div className="relative z-10 flex items-start justify-between">
+        
+        {/* Left Side Content - Renders different tabs dynamically */}
+        <main className="flex flex-col gap-6 min-w-0">
+          
+          {activeTab === "Dashboard" && (
+            <div className="flex flex-col gap-6">
+              
+              {/* Interactive Hero Banner */}
+              <div className="relative rounded-3xl overflow-hidden bg-gradient-to-br from-blue-600 via-blue-700 to-violet-700 p-8 text-white shadow-lg group">
+                <div className="absolute inset-0 overflow-hidden">
+                  <div className="absolute -top-12 -right-12 w-48 h-48 rounded-full bg-white/5 blur-2xl" />
+                  <div className="absolute -bottom-8 left-12 w-40 h-40 rounded-full bg-violet-400/20 blur-3xl" />
+                  <div className="absolute inset-0 opacity-5"
+                    style={{ backgroundImage: "radial-gradient(circle at 1px 1px, rgba(255,255,255,0.4) 1px, transparent 0)", backgroundSize: "28px 28px" }} />
+                </div>
+                
+                <div className="relative z-10 flex flex-col md:flex-row justify-between items-start gap-4">
+                  <div className="flex-1 text-left">
+                    <p className="text-blue-200 text-sm font-medium mb-1">{dateStr}</p>
+                    
+                    {/* Editable Profile Hook in Greeting */}
+                    <h1 
+                      onClick={() => setProfileEditOpen(true)}
+                      className="text-3xl font-bold tracking-tight mb-2 cursor-pointer flex items-center gap-2 hover:text-blue-200 transition-colors group/title"
+                      title="Click to edit profile"
+                    >
+                      Hi, {userProfile.name} 👋
+                      <Edit2 size={14} className="opacity-0 group-hover/title:opacity-100 transition-opacity" />
+                    </h1>
+
+                    {/* Customizable Welcome Message */}
+                    {editingHero ? (
+                      <div className="mt-2 flex flex-col gap-2 max-w-lg bg-black/20 p-3 rounded-2xl backdrop-blur-md">
+                        <textarea
+                          value={tempHeroMsg}
+                          onChange={(e) => setTempHeroMsg(e.target.value)}
+                          className="bg-transparent text-sm text-white outline-none border-none resize-none h-16 w-full font-sans"
+                          placeholder="Type your custom hero message..."
+                        />
+                        <div className="flex gap-2 justify-end">
+                          <button onClick={() => setEditingHero(false)} className="px-3 py-1 bg-white/10 hover:bg-white/20 text-xs font-semibold rounded-lg">Cancel</button>
+                          <button onClick={handleSaveHeroMessage} className="px-3 py-1 bg-white text-blue-700 hover:bg-slate-100 text-xs font-bold rounded-lg">Save</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div 
+                        onClick={() => { setTempHeroMsg(heroMessage); setEditingHero(true); }}
+                        className="relative cursor-pointer hover:bg-white/10 p-2 -ml-2 rounded-xl transition-all max-w-xl group/desc flex items-start gap-2"
+                        title="Click to edit message"
+                      >
+                        <p className="text-blue-150 text-sm leading-relaxed">{heroMessage}</p>
+                        <Edit2 size={12} className="opacity-0 group-hover/desc:opacity-100 transition-opacity text-blue-200 mt-1 flex-shrink-0" />
+                      </div>
+                    )}
+
+                    {/* Quick profile / sign out triggers directly in Hero */}
+                    <div className="flex gap-2 mt-4 flex-wrap">
+                      <button 
+                        onClick={() => setProfileEditOpen(true)}
+                        className="px-3.5 py-1.5 bg-white/15 hover:bg-white/25 active:scale-95 transition-all text-xs font-bold rounded-xl flex items-center gap-1.5 backdrop-blur-md border border-white/10"
+                      >
+                        <User size={12} /> Edit Profile
+                      </button>
+                      <button 
+                        onClick={onLogout}
+                        className="px-3.5 py-1.5 bg-rose-600/80 hover:bg-rose-600 active:scale-95 transition-all text-xs font-bold rounded-xl flex items-center gap-1.5 border border-rose-500/20"
+                      >
+                        <LogOut size={12} /> Sign Out
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col items-end gap-2 flex-shrink-0 text-right">
+                    <div className="bg-white/15 backdrop-blur-sm rounded-xl px-4 py-3 shadow-md border border-white/5">
+                      <p className="text-2xl font-bold leading-none">{timeStr}</p>
+                      <p className="text-blue-200 text-[10px] mt-1.5 uppercase tracking-wider font-bold">Live Campus Clock</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 bg-white/15 backdrop-blur-sm rounded-full px-3 py-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="text-[10px] font-bold uppercase tracking-wider">Sync Active</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Action Hub */}
               <div>
-                <p className="text-blue-200 text-sm font-medium mb-1">{dateStr}</p>
-                <h1 className="text-3xl font-bold tracking-tight mb-1">Hi, Hemanth 👋</h1>
-                <p className="text-blue-100 font-medium mb-1">Welcome back to CampusAI.</p>
-                <p className="text-blue-200 text-sm max-w-md">Your intelligent assistant for everything on campus.</p>
-              </div>
-              <div className="hidden md:flex flex-col items-end gap-2">
-                <div className="bg-white/15 backdrop-blur-sm rounded-xl px-4 py-3 text-right">
-                  <p className="text-2xl font-bold">{timeStr}</p>
-                  <p className="text-blue-200 text-xs">Live Campus Time</p>
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className={cn("text-xs font-semibold uppercase tracking-wider", muted)}>Quick Commands</h2>
                 </div>
-                <div className="flex items-center gap-1.5 bg-white/15 backdrop-blur-sm rounded-full px-3 py-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-xs font-medium">All Systems Operational</span>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+                  {[
+                    { emoji: "🏫", label: "Find Rooms", action: () => handleSearchResultClick("Classrooms") },
+                    { emoji: "📚", label: "Library Search", action: () => handleSearchResultClick("Library") },
+                    { emoji: "👨‍🏫", label: "Faculty Hub", action: () => handleSearchResultClick("Faculty") },
+                    { emoji: "📅", label: "Assignments", action: () => handleSearchResultClick("Assignments") },
+                    { emoji: "📝", label: "File Complaint", action: () => handleSearchResultClick("Complaints") },
+                    { emoji: "💬", label: "Start Chat", action: () => { setInput("Check my attendance percentage"); addToast("Suggestion loaded", "info"); } },
+                  ].map((a, i) => (
+                    <button key={i} onClick={a.action}
+                      className={cn("group border rounded-xl p-3 flex flex-col items-center gap-2 text-center transition-all duration-200 hover:shadow-md hover:-translate-y-0.5 active:scale-95",
+                        dark ? "bg-slate-800 border-slate-700 hover:bg-slate-750" : "bg-white border-slate-100 hover:bg-slate-50"
+                      )}>
+                      <span className="text-2xl leading-none">{a.emoji}</span>
+                      <span className={cn("text-[11px] font-semibold", dark ? "text-slate-300" : "text-slate-700")}>{a.label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
-            </div>
-          </div>
 
-          {/* Quick Actions */}
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h2 className={cn("text-xs font-semibold uppercase tracking-wider", muted)}>Quick Actions</h2>
-              <button className="text-xs text-blue-600 font-medium hover:underline flex items-center gap-1">
-                See all <ChevronRight size={11} />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
-              {ACTIONS.map((a) => (
-                <button key={a.label} onClick={() => { sendMessage(a.query + " now"); addToast(`Searching: ${a.label}`, "info"); }}
-                  className={cn("group border rounded-xl p-3.5 flex flex-col items-center gap-2 text-center transition-all duration-200 hover:shadow-md hover:-translate-y-0.5 active:scale-95",
-                    dark ? "bg-slate-800 border-slate-700 hover:bg-slate-750 hover:border-slate-600" : a.bg
+              {/* Unified Chat Module */}
+              <div className={cn("flex flex-col rounded-3xl border overflow-hidden shadow-sm", card)} style={{ minHeight: 480, maxHeight: 580 }}>
+                
+                {/* Chat Header */}
+                <div className={cn("flex items-center gap-3 px-5 py-3.5 border-b flex-shrink-0", divider)}>
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center shadow-sm">
+                    <Bot size={17} className="text-white" />
+                  </div>
+                  <div className="flex-1 text-left">
+                    <p className={cn("text-sm font-semibold", txt)}>CampusAI Chat Assistant</p>
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
+                      <p className="text-[11px] text-emerald-600 font-semibold">Online · Direct Database Access</p>
+                    </div>
+                  </div>
+                  <button onClick={() => { db.clearChatHistory(); setMessages(db.getChatHistory()); addToast("Chat reset", "info"); }}
+                    className={cn("flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border font-medium transition-colors",
+                      dark ? "border-slate-700 text-slate-400 hover:bg-slate-700" : "border-slate-200 text-slate-650 hover:bg-slate-50"
+                    )}>
+                    Reset
+                  </button>
+                </div>
+
+                {/* Messages Panel */}
+                <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 scrollbar-none">
+                  {messages.map((m) => (
+                    <div key={m.id} className={cn("flex gap-3", m.role === "ai" ? "flex-row" : "flex-row-reverse")}>
+                      <div className={cn(
+                        "w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center text-white text-xs font-bold shadow-sm",
+                        m.role === "ai" ? "bg-gradient-to-br from-blue-600 to-violet-600" : "bg-gradient-to-br from-emerald-500 to-teal-600"
+                      )}>
+                        {m.role === "ai" ? <Bot size={14} /> : <User size={14} />}
+                      </div>
+                      <div className={cn("flex flex-col gap-1", m.role === "ai" ? "items-start" : "items-end", "max-w-[85%]")}>
+                        {m.typing ? (
+                          <div className={cn("rounded-2xl rounded-tl-sm border px-4 py-2.5", dark ? "bg-slate-800 border-slate-700 text-slate-300" : "bg-white border-slate-100 text-slate-400")}>
+                            <div className="flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: "0s" }} />
+                              <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: "0.15s" }} />
+                              <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: "0.3s" }} />
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className={cn(
+                              "rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-sm text-left",
+                              m.role === "ai"
+                                ? cn("rounded-tl-sm", dark ? "bg-slate-800 border border-slate-700 text-slate-100" : "bg-white border border-slate-100 text-slate-800")
+                                : "bg-blue-600 text-white rounded-tr-sm"
+                            )}>
+                              {m.text}
+                            </div>
+                            
+                            {/* Interactive Room Cards inside Chat */}
+                            {m.type === "rooms" && (
+                              <div className="flex flex-col gap-2 mt-2 w-full min-w-[280px]">
+                                {classrooms.slice(0, 3).map(r => (
+                                  <div key={r.id} className={cn("rounded-xl border p-3 flex items-center justify-between", dark ? "bg-slate-800/80 border-slate-700" : "bg-white border-slate-100 shadow-sm")}>
+                                    <div className="text-left">
+                                      <p className={cn("text-xs font-bold", txt)}>Room {r.id} ({r.floor})</p>
+                                      <p className={cn("text-[10px]", muted)}>Cap: {r.capacity} · {r.block}</p>
+                                    </div>
+                                    <button onClick={() => handleBookRoom(r.id)}
+                                      className={cn("px-2.5 py-1.5 rounded-lg text-[10px] font-semibold transition-all",
+                                        r.isBooked ? "bg-rose-500 text-white" : "bg-blue-600 text-white hover:bg-blue-700"
+                                      )}>
+                                      {r.isBooked ? "Release" : "Book"}
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Interactive Library Books inside Chat */}
+                            {m.type === "library" && (
+                              <div className="flex flex-col gap-2 mt-2 w-full min-w-[280px]">
+                                {books.slice(0, 3).map(b => (
+                                  <div key={b.id} className={cn("rounded-xl border p-3 flex items-center justify-between", dark ? "bg-slate-800/80 border-slate-700" : "bg-white border-slate-100 shadow-sm")}>
+                                    <div className="flex gap-2 items-center text-left">
+                                      <span className="text-xl">{b.emoji}</span>
+                                      <div>
+                                        <p className={cn("text-xs font-bold leading-tight truncate max-w-[150px]", txt)}>{b.title}</p>
+                                        <p className={cn("text-[9px]", muted)}>{b.author}</p>
+                                      </div>
+                                    </div>
+                                    <button onClick={() => handleBorrowBook(b.id)}
+                                      className={cn("px-2.5 py-1.5 rounded-lg text-[10px] font-semibold transition-all",
+                                        b.available ? "bg-emerald-600 text-white hover:bg-emerald-700" : "bg-slate-200 text-slate-400 dark:bg-slate-700 dark:text-slate-500"
+                                      )}>
+                                      {b.available ? "Borrow" : "Return"}
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Interactive Faculty Cards inside Chat */}
+                            {m.type === "faculty" && (
+                              <div className="flex flex-col gap-2 mt-2 w-full min-w-[280px]">
+                                {faculty.slice(0, 3).map(f => (
+                                  <div key={f.id} className={cn("rounded-xl border p-3 flex items-center justify-between", dark ? "bg-slate-800/80 border-slate-700" : "bg-white border-slate-100 shadow-sm")}>
+                                    <div className="flex gap-2 items-center text-left">
+                                      <span className="text-xl">{f.emoji}</span>
+                                      <div>
+                                        <p className={cn("text-xs font-bold", txt)}>{f.name}</p>
+                                        <p className={cn("text-[9px]", muted)}>{f.office}</p>
+                                      </div>
+                                    </div>
+                                    <span className={cn("text-[9px] font-semibold px-2 py-0.5 rounded-full",
+                                      f.available ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"
+                                    )}>
+                                      {f.available ? "Free" : "Busy"}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                        <p className={cn("text-[9px]", muted)}>{m.time}</p>
+                      </div>
+                    </div>
+                  ))}
+                  <div ref={endRef} />
+                </div>
+
+                {/* Suggestions Pills */}
+                <div className={cn("px-5 pt-2 pb-2 flex gap-1.5 flex-wrap border-t", divider)}>
+                  {[
+                    "Search Library Concepts",
+                    "Is Dr. Rajesh Kumar available?",
+                    "Book Room C304",
+                    "AC issue in Lab 201"
+                  ].map((s) => (
+                    <button key={s} onClick={() => setInput(s)}
+                      className={cn("text-[10px] px-2.5 py-1.5 rounded-full border font-semibold transition-all hover:-translate-y-px",
+                        dark ? "border-slate-750 text-slate-400 hover:bg-slate-750 hover:text-slate-200" : "border-blue-100 bg-blue-50/50 text-blue-700 hover:bg-blue-100"
+                      )}>{s}</button>
+                  ))}
+                </div>
+
+                {/* Chat Input Bar */}
+                <div className={cn("px-4 py-3 border-t", divider)}>
+                  <div className={cn(
+                    "flex items-center gap-2 rounded-xl border px-3 py-2.5 transition-all duration-200",
+                    "focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-500",
+                    inputBg
                   )}>
-                  <span className="text-2xl leading-none">{a.emoji}</span>
-                  <span className={cn("text-[11px] font-medium leading-tight", dark ? "text-slate-300" : "text-slate-700")}>{a.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+                    <button className="text-slate-400 hover:text-slate-600 transition-colors"
+                      onClick={() => addToast("Mock Document selected for upload", "info")}>
+                      <Paperclip size={16} />
+                    </button>
+                    
+                    <input ref={inputRef} type="text" value={input} onChange={(e) => setInput(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && handleSendMessage()}
+                      placeholder="Ask AI: e.g. book room C304, borrow book, check attendance..."
+                      className="flex-1 bg-transparent text-xs placeholder:text-slate-400 outline-none min-w-0" />
+                    
+                    <button onClick={() => { setInput("Check my attendance percentage"); addToast("Voice dictation simulated", "info"); }}
+                      className="text-slate-400 hover:text-slate-600 transition-colors">
+                      <Mic size={16} />
+                    </button>
+                    
+                    <button onClick={() => handleSendMessage()} disabled={!input.trim()}
+                      className="w-7 h-7 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 flex items-center justify-center text-white transition-all duration-150 shadow-sm active:scale-95">
+                      <Send size={11} />
+                    </button>
+                  </div>
+                </div>
 
-          {/* Chat */}
-          <div className={cn("flex flex-col rounded-2xl border overflow-hidden shadow-sm", card)} style={{ minHeight: 480, maxHeight: 580 }}>
-            {/* Chat header */}
-            <div className={cn("flex items-center gap-3 px-5 py-3.5 border-b flex-shrink-0", divider)}>
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center shadow-sm">
-                <Bot size={17} className="text-white" />
               </div>
-              <div className="flex-1">
-                <p className={cn("text-sm font-semibold", txt)}>CampusAI Assistant</p>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
-                  <p className="text-xs text-emerald-600 font-medium">Online · Instant responses</p>
+
+            </div>
+          )}
+
+          {/* ─── TAB: Classrooms ────────────────────────────────────────────────── */}
+          {activeTab === "Classrooms" && (
+            <div className={cn("rounded-3xl border p-6 shadow-sm", card)}>
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+                <div className="text-left">
+                  <h2 className={cn("text-xl font-bold", txt)}>Classroom Booking & Navigation</h2>
+                  <p className={cn("text-xs", sub)}>Find and reserve vacant research classrooms immediately.</p>
+                </div>
+                <div className="flex gap-2">
+                  <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-slate-700 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-slate-650">
+                    Total: {classrooms.length} Rooms
+                  </span>
+                  <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-slate-650">
+                    Vacant: {classrooms.filter(r => !r.isBooked).length} Rooms
+                  </span>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button onClick={() => setMessages(INITIAL_MESSAGES)}
-                  className={cn("flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border font-medium transition-colors",
-                    dark ? "border-slate-700 text-slate-400 hover:bg-slate-700" : "border-slate-200 text-slate-500 hover:bg-slate-50"
+
+              {/* Classroom Cards Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {classrooms.map((r) => (
+                  <div key={r.id} className={cn("border rounded-2xl p-4 flex flex-col justify-between transition-all hover:shadow-md",
+                    r.isBooked ? "bg-rose-50/10 border-rose-100 dark:border-rose-950" : dark ? "bg-slate-800/40 border-slate-700" : "bg-white border-slate-100"
                   )}>
-                  <Plus size={12} /> New chat
-                </button>
-                <button className={cn("w-8 h-8 rounded-lg flex items-center justify-center transition-colors",
-                  dark ? "text-slate-400 hover:bg-slate-700" : "text-slate-400 hover:bg-slate-50"
-                )}><MoreHorizontal size={15} /></button>
+                    <div className="text-left">
+                      <div className="flex justify-between items-center mb-2">
+                        <span className={cn("text-base font-bold", txt)}>Room {r.id}</span>
+                        <span className={cn("text-[10px] font-bold px-2.5 py-1 rounded-full",
+                          r.isBooked ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400"
+                        )}>
+                          {r.isBooked ? "Occupied" : "Vacant"}
+                        </span>
+                      </div>
+                      <p className={cn("text-xs font-semibold", sub)}>{r.floor} · {r.block}</p>
+                      <p className={cn("text-xs mt-1", muted)}>Seats capacity: <strong className={txt}>{r.capacity}</strong></p>
+                      
+                      <div className="flex flex-wrap gap-1 mt-3">
+                        {r.facilities.map((f, idx) => (
+                          <span key={idx} className={cn("text-[9px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300")}>
+                            {f}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2 mt-5 pt-3 border-t border-slate-100 dark:border-slate-700/50">
+                      <button onClick={() => setNavRoom(r)}
+                        className={cn("flex-1 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700",
+                          dark ? "hover:bg-slate-700 text-slate-300" : "hover:bg-slate-50 text-slate-700"
+                        )}>
+                        <Navigation size={12} /> Route
+                      </button>
+                      <button onClick={() => handleBookRoom(r.id)}
+                        className={cn("flex-1 py-2 rounded-xl text-xs font-semibold text-white transition-all shadow-sm",
+                          r.isBooked ? "bg-rose-600 hover:bg-rose-700" : "bg-blue-600 hover:bg-blue-700"
+                        )}>
+                        {r.isBooked ? "Cancel Booking" : "Reserve Room"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
+          )}
 
-            {/* Messages */}
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 scrollbar-none">
-              {messages.map((m) => <MessageBubble key={m.id} msg={m} dark={dark} />)}
-              <div ref={endRef} />
-            </div>
+          {/* ─── TAB: Library ───────────────────────────────────────────────────── */}
+          {activeTab === "Library" && (
+            <div className={cn("rounded-3xl border p-6 shadow-sm", card)}>
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+                <div className="text-left">
+                  <h2 className={cn("text-xl font-bold", txt)}>Digital Library Desk</h2>
+                  <p className={cn("text-xs", sub)}>Borrow books and manage return logs dynamically.</p>
+                </div>
+                <div className="flex gap-2">
+                  <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-violet-50 dark:bg-slate-700 text-violet-600 dark:text-violet-400 border border-violet-100 dark:border-slate-650">
+                    Books Checked Out: {books.filter(b => !b.available).length}
+                  </span>
+                </div>
+              </div>
 
-            {/* Suggestions */}
-            <div className={cn("px-5 pt-2 pb-2 flex gap-2 flex-wrap border-t", divider)}>
-              {SUGGESTIONS.map((s) => (
-                <button key={s} onClick={() => setInput(s)}
-                  className={cn("text-[11px] px-2.5 py-1.5 rounded-full border font-medium transition-all hover:-translate-y-px",
-                    dark ? "border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-slate-200" : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-                  )}>{s}</button>
-              ))}
-            </div>
+              {/* Book List Grid */}
+              <div className="space-y-3">
+                {books.map((b) => (
+                  <div key={b.id} className={cn("border rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 hover:shadow-sm transition-all",
+                    dark ? "bg-slate-800/40 border-slate-700" : "bg-white border-slate-100"
+                  )}>
+                    <div className="flex gap-3 items-center text-left">
+                      <div className={cn("w-12 h-14 rounded-xl flex items-center justify-center text-3xl", dark ? "bg-slate-700" : "bg-slate-50 border")}>
+                        {b.emoji}
+                      </div>
+                      <div>
+                        <h3 className={cn("text-sm font-bold leading-tight", txt)}>{b.title}</h3>
+                        <p className={cn("text-xs", sub)}>By {b.author} · Rack: <strong className={txt}>{b.rack}</strong></p>
+                        <span className={cn("text-[9px] font-semibold px-2 py-0.5 rounded-full inline-block mt-1",
+                          b.available ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400" : "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400"
+                        )}>
+                          {b.available ? "Available" : "Borrowed by me"}
+                        </span>
+                      </div>
+                    </div>
 
-            {/* Input */}
-            <div className={cn("px-4 py-3 border-t", divider)}>
-              <div className={cn(
-                "flex items-center gap-2 rounded-xl border px-4 py-2.5 transition-all duration-200",
-                "focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-500",
-                inputBg
-              )}>
-                <button className={cn("transition-colors flex-shrink-0", dark ? "text-slate-500 hover:text-slate-300" : "text-slate-400 hover:text-slate-600")}
-                  onClick={() => addToast("File attachment coming soon", "info")}>
-                  <Paperclip size={17} />
-                </button>
-                <input ref={inputRef} type="text" value={input} onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && sendMessage()}
-                  placeholder="Ask anything about your campus…"
-                  className="flex-1 bg-transparent text-sm placeholder:text-slate-400 outline-none min-w-0" />
-                <button onClick={() => addToast("Voice input activated", "info")}
-                  className={cn("transition-colors flex-shrink-0", dark ? "text-slate-500 hover:text-slate-300" : "text-slate-400 hover:text-slate-600")}>
-                  <Mic size={17} />
-                </button>
-                <button onClick={() => sendMessage()} disabled={!input.trim()}
-                  className="flex-shrink-0 w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 flex items-center justify-center text-white transition-all duration-150 hover:shadow-md hover:shadow-blue-200 active:scale-95">
-                  <Send size={13} />
-                </button>
+                    <div className="flex items-center gap-3 w-full sm:w-auto">
+                      {!b.available && b.dueDate && (
+                        <div className="text-right hidden sm:block">
+                          <p className="text-[10px] text-slate-400 font-semibold uppercase">Due Date</p>
+                          <p className={cn("text-xs font-bold text-rose-500")}>{new Date(b.dueDate).toLocaleDateString()}</p>
+                        </div>
+                      )}
+                      <button onClick={() => handleBorrowBook(b.id)}
+                        className={cn("w-full sm:w-28 py-2 rounded-xl text-xs font-semibold text-white transition-all shadow-sm",
+                          b.available ? "bg-emerald-600 hover:bg-emerald-700" : "bg-slate-500 hover:bg-slate-600"
+                        )}>
+                        {b.available ? "Borrow" : "Return Book"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
-          </div>
-        </div>
+          )}
 
-        {/* Right Sidebar */}
-        <div className="flex flex-col gap-4">
-          {/* Time & Weather */}
-          <div className="rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 text-white p-5">
+          {/* ─── TAB: Faculty ───────────────────────────────────────────────────── */}
+          {activeTab === "Faculty" && (
+            <div className={cn("rounded-3xl border p-6 shadow-sm", card)}>
+              <div className="mb-6 text-left">
+                <h2 className={cn("text-xl font-bold", txt)}>Faculty Directory & Appointments</h2>
+                <p className={cn("text-xs", sub)}>Book slots with department advisors and monitor availability.</p>
+              </div>
+
+              {/* Faculty Cards Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {faculty.map((f) => (
+                  <div key={f.id} className={cn("border rounded-2xl p-4 flex flex-col justify-between transition-all hover:shadow-md",
+                    dark ? "bg-slate-800/40 border-slate-700" : "bg-white border-slate-100"
+                  )}>
+                    <div>
+                      <div className="flex justify-between items-start text-left">
+                        <div className="flex gap-2.5 items-center">
+                          <span className="text-3xl">{f.emoji}</span>
+                          <div>
+                            <h3 className={cn("text-sm font-bold", txt)}>{f.name}</h3>
+                            <p className={cn("text-[10px] leading-tight font-semibold", sub)}>{f.dept}</p>
+                          </div>
+                        </div>
+                        <span className={cn("text-[10px] font-semibold px-2 py-0.5 rounded-full",
+                          f.available ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400" : "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400"
+                        )}>
+                          {f.available ? "In Office" : "In Meeting"}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5 mt-4 text-xs text-left">
+                        <p className={muted}>Office Room: <strong className={txt}>{f.office}</strong></p>
+                        <p className={muted}>Office Hours: <span className={txt}>{f.officeHours}</span></p>
+                        <p className={muted}>Email: <a href={`mailto:${f.email}`} className="text-blue-500 hover:underline">{f.email}</a></p>
+                      </div>
+
+                      {f.appointments.length > 0 && (
+                        <div className="mt-3 bg-slate-100/50 dark:bg-slate-750/30 p-2.5 rounded-xl text-left">
+                          <p className={cn("text-[10px] font-bold uppercase", muted)}>Your Bookings</p>
+                          {f.appointments.map((a) => (
+                            <div key={a.id} className="flex justify-between items-center text-[11px] mt-1 border-b border-dashed border-slate-200 dark:border-slate-700 pb-1">
+                              <span className={txt}>{a.time} - {a.purpose}</span>
+                              <div className="flex items-center gap-1">
+                                <span className="font-semibold uppercase text-amber-500">{a.status}</span>
+                                <button onClick={() => handleCancelAppointment(f.id, a.id)} className="text-rose-500 hover:underline">Cancel</button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <button onClick={() => setBookingFaculty(f)}
+                      className={cn("w-full py-2 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-all shadow-sm mt-5")}>
+                      Book Appointment Slot
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ─── TAB: Assignments ────────────────────────────────────────────────── */}
+          {activeTab === "Assignments" && (
+            <div className={cn("rounded-3xl border p-6 shadow-sm", card)}>
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+                <div className="text-left">
+                  <h2 className={cn("text-xl font-bold", txt)}>Student Assignments</h2>
+                  <p className={cn("text-xs", sub)}>Submit laboratory assignments and track evaluated scores.</p>
+                </div>
+                <div className="flex gap-2">
+                  <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-slate-650">
+                    Graded: {assignments.filter(a => a.status === "Completed").length} Tasks
+                  </span>
+                </div>
+              </div>
+
+              {/* Assignment Stack */}
+              <div className="space-y-3">
+                {assignments.map((a) => (
+                  <div key={a.id} className={cn("border rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 hover:shadow-sm transition-all",
+                    dark ? "bg-slate-800/40 border-slate-700" : "bg-white border-slate-100"
+                  )}>
+                    <div className="flex gap-3 items-center text-left">
+                      <span className="text-2xl">{a.emoji}</span>
+                      <div>
+                        <h3 className={cn("text-sm font-bold", txt)}>{a.title}</h3>
+                        <p className={cn("text-xs", sub)}>{a.subject} · Due: <strong className={txt}>{a.due}</strong></p>
+                        <div className="flex gap-1.5 items-center mt-1">
+                          <span className={cn("text-[9px] font-semibold px-2 py-0.5 rounded-full uppercase",
+                            a.priority === "High" ? "bg-rose-100 text-rose-700" : "bg-blue-100 text-blue-700"
+                          )}>
+                            Priority: {a.priority}
+                          </span>
+                          <span className={cn("text-[9px] font-semibold px-2 py-0.5 rounded-full uppercase",
+                            a.status === "Completed" ? "bg-emerald-100 text-emerald-700" :
+                            a.status === "Pending" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"
+                          )}>
+                            {a.status}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2 w-full sm:w-auto">
+                      {a.status === "Completed" && (
+                        <button onClick={() => setViewingAssignment(a)}
+                          className={cn("w-full sm:w-28 py-2 rounded-xl text-xs font-semibold border transition-colors",
+                            dark ? "border-slate-700 hover:bg-slate-700 text-slate-350" : "border-slate-200 hover:bg-slate-50 text-slate-700"
+                          )}>
+                          View Grades
+                        </button>
+                      )}
+                      {a.status === "Not Started" && (
+                        <button onClick={() => handleStartAssignment(a.id)}
+                          className="w-full sm:w-28 py-2 rounded-xl text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-all shadow-sm">
+                          Start Work
+                        </button>
+                      )}
+                      {a.status === "In Progress" && (
+                        <button onClick={() => setSubmittingAssignment(a)}
+                          className="w-full sm:w-28 py-2 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition-all shadow-sm">
+                          Submit Work
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ─── TAB: Complaints ────────────────────────────────────────────────── */}
+          {activeTab === "Complaints" && (
+            <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6">
+              
+              {/* Form Card */}
+              <div className={cn("rounded-3xl border p-6 shadow-sm text-left", card)}>
+                <h2 className={cn("text-xl font-bold mb-4", txt)}>Submit Maintenance Complaint</h2>
+                <form onSubmit={(e) => {
+                  e.preventDefault();
+                  const target = e.currentTarget;
+                  const data = new FormData(target);
+                  const title = data.get("title") as string;
+                  const category = data.get("category") as string;
+                  const location = data.get("location") as string;
+                  const priority = data.get("priority") as "Low" | "Medium" | "High";
+                  const desc = data.get("desc") as string;
+                  if (!title || !desc) {
+                    addToast("Fill in all fields", "error");
+                    return;
+                  }
+                  handleAddComplaintSubmit(title, category, location, priority, desc);
+                  target.reset();
+                }} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Issue Title</label>
+                    <input type="text" name="title" placeholder="e.g. AC cooling malfunctioning"
+                      className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none focus:border-blue-500 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Category</label>
+                      <select name="category" className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none dark:bg-slate-800 dark:border-slate-700 dark:text-slate-150">
+                        <option>Maintenance</option>
+                        <option>IT Support</option>
+                        <option>Sanitation</option>
+                        <option>Security</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Priority</label>
+                      <select name="priority" className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none dark:bg-slate-800 dark:border-slate-700 dark:text-slate-150">
+                        <option>Low</option>
+                        <option>Medium</option>
+                        <option>High</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Location Details</label>
+                    <input type="text" name="location" placeholder="e.g. Block A, Lab 201"
+                      className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none focus:border-blue-500 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Detailed Description</label>
+                    <textarea name="desc" rows={4} placeholder="Describe the problem..."
+                      className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none focus:border-blue-500 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100" />
+                  </div>
+                  <button type="submit" className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs shadow-sm mt-3">
+                    Register Issue
+                  </button>
+                </form>
+              </div>
+
+              {/* Status Tracking Board */}
+              <div className="space-y-4">
+                <h3 className={cn("text-xs font-semibold uppercase tracking-wider text-left", muted)}>Tracking Board</h3>
+                <div className="space-y-3">
+                  {complaints.map((c) => (
+                    <div key={c.id} className={cn("border rounded-2xl p-4 text-left shadow-sm", card)}>
+                      <div className="flex justify-between items-start mb-2">
+                        <span className={cn("text-xs font-bold", txt)}>{c.id}</span>
+                        <span className={cn("text-[9px] font-bold px-2 py-0.5 rounded-full uppercase",
+                          c.status === "Open" ? "bg-amber-100 text-amber-700" :
+                          c.status === "In Progress" ? "bg-blue-100 text-blue-700" : "bg-emerald-100 text-emerald-700"
+                        )}>
+                          {c.status}
+                        </span>
+                      </div>
+                      <h4 className={cn("text-sm font-bold mb-1", txt)}>{c.title}</h4>
+                      <p className={cn("text-[11px]", sub)}>{c.description}</p>
+                      <p className={cn("text-[10px] mt-2", muted)}>Loc: <span className={txt}>{c.location}</span> · Pri: <strong className={txt}>{c.priority}</strong></p>
+                      
+                      {c.updates.length > 0 && (
+                        <div className="mt-3 border-t border-slate-100 dark:border-slate-700/50 pt-2.5 space-y-2">
+                          <p className={cn("text-[9px] font-bold uppercase text-left", muted)}>Timeline Log</p>
+                          {c.updates.map((u, ui) => (
+                            <div key={ui} className="text-[10px] pl-2.5 border-l border-blue-500 text-left">
+                              <span className={cn("font-bold", txt)}>{u.status}</span>
+                              <span className={cn("mx-1.5 text-[9px]", muted)}>{new Date(u.date).toLocaleDateString()}</span>
+                              <p className={sub}>{u.text}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+            </div>
+          )}
+
+        </main>
+
+        {/* ─── Right Sidebar ──────────────────────────────────────────────────── */}
+        <aside className="flex flex-col gap-5">
+          
+          {/* Calendar Widget */}
+          <div className="rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 text-white p-5 shadow-lg">
             <div className="flex items-start justify-between mb-3">
-              <div>
+              <div className="text-left">
                 <p className="text-3xl font-bold tracking-tight leading-none">{timeStr}</p>
                 <p className="text-slate-400 text-xs mt-1.5">{dateStr}</p>
               </div>
               <div className="text-right">
                 <CloudSun size={26} className="text-amber-300 ml-auto mb-1" />
                 <p className="text-lg font-bold">32°C</p>
-                <p className="text-slate-400 text-[11px]">Partly Cloudy</p>
+                <p className="text-slate-400 text-[10px]">Partly Cloudy</p>
               </div>
             </div>
             <div className="h-px bg-white/10 mb-3" />
             <div className="flex items-center gap-2">
               <CheckCircle2 size={13} className="text-emerald-400 flex-shrink-0" />
-              <p className="text-slate-300 text-[11px]">Campus systems all operational</p>
+              <p className="text-slate-355 text-[11px]">Campus services active</p>
             </div>
           </div>
 
-          {/* Today's Summary */}
-          <div className={cn("rounded-2xl border overflow-hidden shadow-sm", card)}>
-            <div className={cn("flex items-center justify-between px-4 pt-4 pb-3 border-b", divider)}>
-              <h3 className={cn("text-sm font-semibold", txt)}>Today's Summary</h3>
-              <button className="text-[11px] text-blue-600 font-medium hover:underline">View all</button>
-            </div>
-            <div className="p-3 space-y-1">
-              {sidebarSummary.map((item, i) => (
-                <button key={i} onClick={() => sendMessage(item.label.toLowerCase())}
-                  className={cn("w-full flex items-center gap-3 p-2.5 rounded-xl transition-all duration-150 text-left group hover:-translate-x-0.5",
-                    dark ? "hover:bg-slate-700" : "hover:bg-slate-50"
-                  )}>
-                  <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0", item.color)}>{item.icon}</div>
-                  <div className="flex-1 min-w-0">
-                    <p className={cn("text-[11px]", sub)}>{item.label}</p>
-                    <p className={cn("text-sm font-semibold leading-none", txt)}>{item.value}</p>
-                    <p className={cn("text-[10px] truncate mt-0.5", muted)}>{item.sub}</p>
-                  </div>
-                  <ChevronRight size={13} className={cn("flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity", muted)} />
-                </button>
-              ))}
+          {/* Quick Stats Panel */}
+          <div className={cn("rounded-2xl border p-4 shadow-sm", card)}>
+            <h3 className={cn("text-sm font-semibold mb-3 border-b pb-2 text-left", txt)}>Sync Dashboard Stats</h3>
+            <div className="grid grid-cols-2 gap-2 text-left">
+              <div className={cn("rounded-xl p-2.5", dark ? "bg-slate-700/50" : "bg-slate-50")}>
+                <p className={cn("text-lg font-bold", txt)}>{classrooms.filter(c => !c.isBooked).length}</p>
+                <p className={cn("text-[9px] uppercase font-bold", muted)}>Free Rooms</p>
+              </div>
+              <div className={cn("rounded-xl p-2.5", dark ? "bg-slate-700/50" : "bg-slate-50")}>
+                <p className={cn("text-lg font-bold", txt)}>{books.filter(b => b.available).length}</p>
+                <p className={cn("text-[9px] uppercase font-bold", muted)}>Library Books</p>
+              </div>
+              <div className={cn("rounded-xl p-2.5", dark ? "bg-slate-700/50" : "bg-slate-50")}>
+                <p className={cn("text-lg font-bold", txt)}>{faculty.filter(f => f.available).length}</p>
+                <p className={cn("text-[9px] uppercase font-bold", muted)}>Free Faculty</p>
+              </div>
+              <div className={cn("rounded-xl p-2.5", dark ? "bg-slate-700/50" : "bg-slate-50")}>
+                <p className={cn("text-lg font-bold", txt)}>{complaints.filter(c => c.status !== "Resolved").length}</p>
+                <p className={cn("text-[9px] uppercase font-bold", muted)}>Open Alerts</p>
+              </div>
             </div>
           </div>
 
-          {/* Attendance Ring */}
+          {/* Attendance Breakdown Circular Display */}
           <div className={cn("rounded-2xl border p-4 shadow-sm", card)}>
             <div className="flex items-center justify-between mb-3">
-              <h3 className={cn("text-sm font-semibold", txt)}>Attendance Overview</h3>
-              <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-700 px-2 py-1 rounded-full">Good</span>
+              <h3 className={cn("text-sm font-semibold", txt)}>Attendance Stats</h3>
+              <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 px-2 py-0.5 rounded-full">Good</span>
             </div>
+            
             <div className="flex items-center gap-4">
               <div className="relative flex-shrink-0">
                 <svg width="68" height="68" viewBox="0 0 72 72">
                   <circle cx="36" cy="36" r="28" fill="none" stroke={dark ? "#334155" : "#F1F5F9"} strokeWidth="8" />
                   <circle cx="36" cy="36" r="28" fill="none" stroke="#10B981" strokeWidth="8" strokeLinecap="round"
-                    strokeDasharray={`${2 * Math.PI * 28 * 0.87} ${2 * Math.PI * 28 * 0.13}`}
+                    strokeDasharray={`${2 * Math.PI * 28 * 0.81} ${2 * Math.PI * 28 * 0.19}`}
                     strokeDashoffset={2 * Math.PI * 28 * 0.25} transform="rotate(-90 36 36)" />
                 </svg>
                 <div className="absolute inset-0 flex items-center justify-center">
-                  <span className={cn("text-sm font-bold", txt)}>87%</span>
+                  <span className={cn("text-sm font-bold", txt)}>81%</span>
                 </div>
               </div>
-              <div className="space-y-2 flex-1">
-                {[["DS", 92, "#2563EB"], ["OS", 85, "#10B981"], ["DBMS", 78, "#F59E0B"]].map(([s, p, c]) => (
-                  <div key={String(s)}>
-                    <div className={cn("flex justify-between text-[10px] mb-0.5", sub)}>
-                      <span>{s}</span><span className={cn("font-semibold", txt)}>{p}%</span>
-                    </div>
-                    <div className={cn("h-1.5 rounded-full", dark ? "bg-slate-700" : "bg-slate-100")}>
-                      <div className="h-full rounded-full" style={{ width: `${p}%`, backgroundColor: String(c) }} />
+              <div className="space-y-1.5 flex-1 text-xs text-left">
+                {userProfile.attendance.map((sub, idx) => (
+                  <div key={idx} className="flex justify-between items-center">
+                    <span className={muted}>{sub.name.slice(0, 12)}...</span>
+                    <div className="flex gap-1.5 items-center">
+                      <span className={cn("font-bold", txt)}>{sub.pct}%</span>
+                      <div className="flex flex-col gap-0.5">
+                        <button onClick={() => { db.updateAttendanceRecord(sub.name, 1, 1); refreshDbStates(); addToast(`Marked Attended for ${sub.name}`, "success"); }}
+                          className="w-3.5 h-3 bg-emerald-500 hover:bg-emerald-600 rounded text-[8px] text-white font-bold leading-none flex items-center justify-center">+</button>
+                        <button onClick={() => { db.updateAttendanceRecord(sub.name, 0, 1); refreshDbStates(); addToast(`Marked Absent for ${sub.name}`, "error"); }}
+                          className="w-3.5 h-3 bg-rose-500 hover:bg-rose-600 rounded text-[8px] text-white font-bold leading-none flex items-center justify-center">-</button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1041,70 +1600,382 @@ function DashboardScreen({ dark, setDark }: { dark: boolean; setDark: (v: boolea
             </div>
           </div>
 
-          {/* Upcoming Events */}
+          {/* Today's Classes List */}
           <div className={cn("rounded-2xl border p-4 shadow-sm", card)}>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className={cn("text-sm font-semibold", txt)}>Upcoming Events</h3>
-              <button className="text-[11px] text-blue-600 font-medium hover:underline">View calendar</button>
-            </div>
-            <div className="space-y-2.5">
-              {upcoming.map((e) => {
-                const pClr: Record<string, string> = { High: "text-rose-600 bg-rose-50", Medium: "text-amber-600 bg-amber-50", Low: "text-slate-500 bg-slate-100" };
-                return (
-                  <div key={e.label} className={cn("flex items-center gap-3 group cursor-pointer p-1.5 rounded-lg transition-colors", dark ? "hover:bg-slate-700" : "hover:bg-slate-50")}>
-                    <span className="text-lg flex-shrink-0">{e.emoji}</span>
-                    <div className="flex-1 min-w-0">
-                      <p className={cn("text-sm font-medium truncate", txt)}>{e.label}</p>
-                      <p className={cn("text-[10px]", muted)}>{e.date}</p>
-                    </div>
-                    <span className={cn("text-[10px] font-semibold px-1.5 py-0.5 rounded-full flex-shrink-0", pClr[e.priority])}>{e.priority}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Quick Stats */}
-          <div className={cn("rounded-2xl border p-4 shadow-sm", card)}>
-            <h3 className={cn("text-sm font-semibold mb-3", txt)}>Campus Status</h3>
-            <div className="grid grid-cols-2 gap-2.5">
+            <h3 className={cn("text-sm font-semibold mb-3 border-b pb-2 text-left", txt)}>Today's Sessions</h3>
+            <div className="space-y-2.5 text-left">
               {[
-                { label: "Open Rooms", value: "23", icon: <Building2 size={13} />, color: "text-blue-600 bg-blue-50" },
-                { label: "Books Available", value: "148", icon: <BookOpen size={13} />, color: "text-emerald-600 bg-emerald-50" },
-                { label: "Faculty Online", value: "12", icon: <Users size={13} />, color: "text-violet-600 bg-violet-50" },
-                { label: "Active Alerts", value: "2", icon: <Zap size={13} />, color: "text-amber-600 bg-amber-50" },
-              ].map((s) => (
-                <div key={s.label} className={cn("rounded-xl p-3 flex flex-col gap-1.5", dark ? "bg-slate-700" : "bg-slate-50")}>
-                  <div className={cn("w-7 h-7 rounded-lg flex items-center justify-center", s.color)}>{s.icon}</div>
-                  <p className={cn("text-lg font-bold leading-none", txt)}>{s.value}</p>
-                  <p className={cn("text-[10px] leading-tight", sub)}>{s.label}</p>
+                { title: "Data Structures Lab", time: "2:10 PM", room: "C304", icon: "🌳" },
+                { title: "Operating Systems", time: "3:40 PM", room: "A105", icon: "💻" }
+              ].map((cItem, ci) => (
+                <div key={ci} className="flex items-center gap-3 p-1.5 rounded-lg">
+                  <span className="text-xl">{cItem.icon}</span>
+                  <div className="text-left flex-1 min-w-0">
+                    <h4 className={cn("text-xs font-bold truncate", txt)}>{cItem.title}</h4>
+                    <p className={cn("text-[10px]", muted)}>{cItem.time} · Room {cItem.room}</p>
+                  </div>
                 </div>
               ))}
             </div>
           </div>
-        </div>
+
+        </aside>
+
       </div>
 
       <ToastContainer toasts={toasts} onDismiss={(id) => setToasts(p => p.filter(t => t.id !== id))} />
+
+      {/* ─── DRAWER: Mobile Navigation Side Drawer ─────────────────────────── */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 xl:hidden">
+          {/* Overlay Backdrop */}
+          <div 
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm transition-opacity duration-300"
+          />
+          
+          {/* Drawer Sidebar Content */}
+          <div className={cn(
+            "fixed inset-y-0 left-0 w-72 max-w-[80vw] z-50 flex flex-col p-6 shadow-2xl transition-transform duration-300",
+            dark ? "bg-slate-900 border-r border-slate-800 text-white" : "bg-white text-slate-900 border-r border-slate-200"
+          )}>
+            <div className="flex justify-between items-center mb-6">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center">
+                  <Sparkles size={15} className="text-white" />
+                </div>
+                <span className={cn("text-md font-bold tracking-tight", txt)}>CampusAI</span>
+              </div>
+              <button 
+                onClick={() => setMobileMenuOpen(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Profile Brief in Mobile Drawer */}
+            <div 
+              onClick={() => { setProfileEditOpen(true); setMobileMenuOpen(false); }}
+              className="flex gap-3 items-center p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/50 mb-6 text-left cursor-pointer hover:opacity-90"
+            >
+              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center text-white text-base font-bold shadow-md">
+                {userProfile.avatar}
+              </div>
+              <div className="min-w-0">
+                <p className={cn("text-xs font-bold leading-tight truncate", txt)}>{userProfile.name}</p>
+                <p className={cn("text-[9px] text-slate-400 truncate")}>{userProfile.id} · {userProfile.dept}</p>
+              </div>
+            </div>
+
+            {/* Navigation Lists */}
+            <div className="flex-1 space-y-1.5 text-left">
+              {navItems.map((n) => (
+                <button 
+                  key={n.label} 
+                  onClick={() => { setActiveTab(n.label); setMobileMenuOpen(false); }}
+                  className={cn(
+                    "w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-bold transition-all",
+                    activeTab === n.label
+                      ? "bg-blue-600 text-white shadow-sm"
+                      : dark ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800" : "text-slate-650 hover:text-slate-950 hover:bg-slate-100"
+                  )}
+                >
+                  {n.icon}
+                  {n.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Settings & Logout footers */}
+            <div className="pt-4 border-t border-slate-150 dark:border-slate-800 space-y-1 text-left">
+              <button 
+                onClick={() => { setSettingsOpen(true); setMobileMenuOpen(false); }}
+                className={cn("w-full px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-colors", dark ? "hover:bg-slate-800 text-slate-400" : "hover:bg-slate-100 text-slate-600")}
+              >
+                <Settings size={15} /> System Settings
+              </button>
+              <button 
+                onClick={() => { setMobileMenuOpen(false); onLogout(); }}
+                className="w-full px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-colors text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/20"
+              >
+                <LogOut size={15} /> Sign Out Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: View & Edit Profile ────────────────────────────────────── */}
+      {profileEditOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className={cn("w-full max-w-md rounded-3xl border p-6 text-left shadow-2xl relative", dark ? "bg-slate-805 border-slate-700" : "bg-white border-slate-100")}>
+            <button onClick={() => setProfileEditOpen(false)} className={cn("absolute right-4 top-4 hover:opacity-70", txt)}><X size={18} /></button>
+            <h3 className={cn("text-lg font-bold mb-4", txt)}>My Profile Settings</h3>
+            
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              const name = fd.get("name") as string;
+              const dept = fd.get("dept") as string;
+              const year = fd.get("year") as string;
+              const email = fd.get("email") as string;
+              const avatar = fd.get("avatar") as string;
+              if (!name || !email) return;
+              handleSaveProfile({
+                ...userProfile,
+                name,
+                dept,
+                year,
+                email,
+                avatar: avatar.charAt(0).toUpperCase() || "H"
+              });
+            }} className="space-y-4">
+              <div className="flex gap-4 items-center mb-2">
+                <div className="w-16 h-16 rounded-full bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center text-white text-3xl font-extrabold shadow-md">
+                  {userProfile.avatar}
+                </div>
+                <div className="flex-1">
+                  <p className={cn("text-sm font-semibold", txt)}>{userProfile.name}</p>
+                  <p className="text-xs text-slate-400">ID: {userProfile.id}</p>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Avatar Letter</label>
+                <input type="text" name="avatar" defaultValue={userProfile.avatar} maxLength={1}
+                  className="w-full px-4 py-2 border rounded-xl text-xs dark:bg-slate-900 dark:border-slate-750 dark:text-white font-bold" />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Full Name</label>
+                <input type="text" name="name" defaultValue={userProfile.name}
+                  className="w-full px-4 py-2 border rounded-xl text-xs dark:bg-slate-900 dark:border-slate-750 dark:text-white" />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Email Address</label>
+                <input type="email" name="email" defaultValue={userProfile.email}
+                  className="w-full px-4 py-2 border rounded-xl text-xs dark:bg-slate-900 dark:border-slate-750 dark:text-white" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Department</label>
+                  <input type="text" name="dept" defaultValue={userProfile.dept}
+                    className="w-full px-4 py-2 border rounded-xl text-xs dark:bg-slate-900 dark:border-slate-750 dark:text-white" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Academic Year</label>
+                  <select name="year" defaultValue={userProfile.year} className="w-full px-4 py-2 border rounded-xl text-xs dark:bg-slate-900 dark:border-slate-750 dark:text-white outline-none">
+                    <option>1st Year</option>
+                    <option>2nd Year</option>
+                    <option>3rd Year</option>
+                    <option>4th Year</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex gap-2.5 justify-end pt-4 border-t dark:border-slate-700">
+                <button type="button" onClick={() => setProfileEditOpen(false)} className={cn("px-4 py-2 border rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700", txt)}>
+                  Cancel
+                </button>
+                <button type="submit" className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-sm">
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: Preferences Settings ────────────────────────────────────── */}
+      {settingsOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className={cn("w-full max-w-md rounded-3xl border p-6 text-left shadow-2xl relative", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+            <button onClick={() => setSettingsOpen(false)} className={cn("absolute right-4 top-4 hover:opacity-70", txt)}><X size={18} /></button>
+            <h3 className={cn("text-lg font-bold mb-4", txt)}>System Configurations</h3>
+            
+            <div className="space-y-4 text-xs">
+              <div className="space-y-1.5">
+                <p className="font-bold text-slate-400 uppercase">General Settings</p>
+                <div className="flex justify-between items-center py-2 border-b dark:border-slate-750">
+                  <span className={txt}>Dark Mode Theme</span>
+                  <button onClick={() => setDark(!dark)} className="px-3 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 rounded-lg font-medium text-[11px]">
+                    {dark ? "Enabled" : "Disabled"}
+                  </button>
+                </div>
+                <div className="flex justify-between items-center py-2 border-b dark:border-slate-750">
+                  <span className={txt}>Account Identity</span>
+                  <span className={muted}>{userProfile.id} ({userProfile.year})</span>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 dark:border-slate-700 pt-4">
+                <p className="font-bold text-slate-400 uppercase mb-1">Simulate Database Operations</p>
+                <p className="text-[11px] text-slate-400 mb-3 leading-relaxed">Resets all bookings, borrowed catalogs, and submission history back to initial state.</p>
+                <div className="flex gap-2">
+                  <button onClick={handleResetApp}
+                    className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors">
+                    <Trash2 size={13} /> Reset Databases
+                  </button>
+                  <button onClick={() => { setSettingsOpen(false); onLogout(); }}
+                    className="flex-1 py-2.5 border border-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 text-rose-500 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors">
+                    <LogOut size={13} /> Sign Out
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: Room Navigation Guide ────────────────────────────────────── */}
+      {navRoom && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className={cn("w-full max-w-md rounded-3xl border p-6 text-left shadow-2xl relative", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+            <button onClick={() => setNavRoom(null)} className={cn("absolute right-4 top-4 hover:opacity-70", txt)}><X size={18} /></button>
+            
+            <div className="flex gap-3 items-center mb-4">
+              <div className="w-10 h-10 bg-blue-100 text-blue-600 rounded-xl flex items-center justify-center text-lg">
+                <Navigation size={18} />
+              </div>
+              <div className="text-left">
+                <h3 className={cn("text-base font-bold", txt)}>Route to Room {navRoom.id}</h3>
+                <p className="text-xs text-slate-400">{navRoom.floor} · {navRoom.block}</p>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 dark:bg-slate-900/50 p-4 rounded-2xl border dark:border-slate-700 mb-4 text-xs space-y-3 text-left">
+              <div className="flex gap-2">
+                <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold">1</span>
+                <p className={sub}>Go to the central campus elevator lobby in <strong>{navRoom.block}</strong>.</p>
+              </div>
+              <div className="flex gap-2">
+                <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold">2</span>
+                <p className={sub}>{navRoom.navInstructions}</p>
+              </div>
+            </div>
+
+            <button onClick={() => setNavRoom(null)} className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs transition-colors">
+              Got it, start walking
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: Book Faculty Appointment ─────────────────────────────────── */}
+      {bookingFaculty && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className={cn("w-full max-w-md rounded-3xl border p-6 text-left shadow-2xl relative", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+            <button onClick={() => setBookingFaculty(null)} className={cn("absolute right-4 top-4 hover:opacity-70", txt)}><X size={18} /></button>
+            
+            <h3 className={cn("text-base font-bold mb-4", txt)}>Book slot with {bookingFaculty.name}</h3>
+            
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              const tVal = fd.get("time") as string;
+              const pVal = fd.get("purpose") as string;
+              if (!tVal || !pVal) return;
+              handleCreateAppointment(bookingFaculty.id, tVal, pVal);
+            }} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Time Slot Selection</label>
+                <select name="time" className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none dark:bg-slate-900 dark:border-slate-700 dark:text-slate-100">
+                  <option>Tomorrow, 2:30 PM - 3:00 PM</option>
+                  <option>Monday, 11:00 AM - 11:30 AM</option>
+                  <option>Wednesday, 4:00 PM - 4:30 PM</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Appointment Purpose</label>
+                <input type="text" name="purpose" placeholder="e.g. Project Review, Doubt Clearing"
+                  className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none dark:bg-slate-900 dark:border-slate-700 dark:text-slate-100" />
+              </div>
+              <button type="submit" className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs transition-colors mt-2">
+                Submit Request
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: Submit Assignment ───────────────────────────────────────── */}
+      {submittingAssignment && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className={cn("w-full max-w-lg rounded-3xl border p-6 text-left shadow-2xl relative", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+            <button onClick={() => setSubmittingAssignment(null)} className={cn("absolute right-4 top-4 hover:opacity-70", txt)}><X size={18} /></button>
+            
+            <h3 className={cn("text-base font-bold mb-1", txt)}>Submit Assignment</h3>
+            <p className="text-xs text-slate-400 mb-4">{submittingAssignment.subject} — {submittingAssignment.title}</p>
+            
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              const text = fd.get("text") as string;
+              if (!text) return;
+              handleSubmitAssignmentText(submittingAssignment.id, text);
+            }} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Pasted Submission Content (Code/Text)</label>
+                <textarea name="text" rows={8} placeholder="Paste your submission content or code here..."
+                  className="w-full px-4 py-2.5 rounded-xl border text-xs outline-none focus:border-blue-500 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-100 font-mono" />
+              </div>
+              <button type="submit" className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs transition-colors">
+                Submit Final Draft
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL: View Assignment Score ────────────────────────────────────── */}
+      {viewingAssignment && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+          <div className={cn("w-full max-w-md rounded-3xl border p-6 text-left shadow-2xl relative", dark ? "bg-slate-800 border-slate-700" : "bg-white border-slate-100")}>
+            <button onClick={() => setViewingAssignment(null)} className={cn("absolute right-4 top-4 hover:opacity-70", txt)}><X size={18} /></button>
+            
+            <h3 className={cn("text-base font-bold mb-1", txt)}>Evaluation Grades</h3>
+            <p className="text-xs text-slate-400 mb-4">{viewingAssignment.subject} — {viewingAssignment.title}</p>
+            
+            <div className="space-y-3 text-xs bg-slate-50 dark:bg-slate-900/50 p-4 rounded-2xl border dark:border-slate-700 mb-4 text-left">
+              <div className="flex justify-between items-center">
+                <span className={muted}>Status:</span>
+                <span className="font-bold text-emerald-500 uppercase">Evaluated</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className={muted}>Grade Score:</span>
+                <span className={cn("text-base font-bold text-blue-600")}>A+ (10/10)</span>
+              </div>
+              <div className="border-t border-slate-200 dark:border-slate-700 pt-2">
+                <span className={cn("font-semibold", txt)}>Your Submission:</span>
+                <p className="text-[11px] font-mono mt-1 whitespace-pre-wrap max-h-36 overflow-y-auto text-slate-500 bg-white dark:bg-slate-800 p-2 rounded border border-dashed dark:border-slate-700">
+                  {viewingAssignment.submissionText || "Sample submitted codebase data"}
+                </p>
+              </div>
+            </div>
+            
+            <button onClick={() => setViewingAssignment(null)} className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-xs transition-colors">
+              Close Report
+            </button>
+          </div>
+        </div>
+      )}
+
       <style>{`
-        .scrollbar-none::-webkit-scrollbar { display: none; }
-        .scrollbar-none { -ms-overflow-style: none; scrollbar-width: none; }
         @keyframes slideInUp {
           from { transform: translateY(16px); opacity: 0; }
           to { transform: translateY(0); opacity: 1; }
         }
+        .scrollbar-none::-webkit-scrollbar { display: none; }
+        .scrollbar-none { -ms-overflow-style: none; scrollbar-width: none; }
+        
+        .animate-slide-in {
+          animation: slideInUp 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
       `}</style>
+
     </div>
   );
-}
-
-// ─── Root ─────────────────────────────────────────────────────────────────────
-
-export default function App() {
-  const [screen, setScreen] = useState<Screen>("login");
-  const [dark, setDark] = useState(false);
-
-  return screen === "login"
-    ? <LoginScreen onLogin={() => setScreen("dashboard")} />
-    : <DashboardScreen dark={dark} setDark={setDark} />;
 }
