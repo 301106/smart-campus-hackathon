@@ -284,14 +284,16 @@ export default function App() {
 }
 
 function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: (v: boolean) => void; onLogout: () => void }) {
-  // DB-backed states
-  const [userProfile, setUserProfile] = useState<UserProfile>(() => db.getUserProfile());
-  const [classrooms, setClassrooms] = useState<Classroom[]>(() => db.getClassrooms());
-  const [books, setBooks] = useState<Book[]>(() => db.getBooks());
-  const [faculty, setFaculty] = useState<FacultyMember[]>(() => db.getFaculty());
-  const [complaints, setComplaints] = useState<Complaint[]>(() => db.getComplaints());
-  const [assignments, setAssignments] = useState<Assignment[]>(() => db.getAssignments());
-  const [notifications, setNotifications] = useState<DBNotification[]>(() => db.getNotifications());
+  // DB States (Initialized with static layouts, populated in useEffect on mount)
+  const [userProfile, setUserProfile] = useState<UserProfile>(() => ({
+    id: "21CSB045", name: "Hemanth", dept: "Computer Science & Engineering", year: "3rd Year", email: "", avatar: "H", attendance: []
+  }));
+  const [classrooms, setClassrooms] = useState<Classroom[]>([]);
+  const [books, setBooks] = useState<Book[]>([]);
+  const [faculty, setFaculty] = useState<FacultyMember[]>([]);
+  const [complaints, setComplaints] = useState<Complaint[]>([]);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [notifications, setNotifications] = useState<DBNotification[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>(() => db.getChatHistory());
 
   // Custom Editable Hero Sub-Message
@@ -321,6 +323,34 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
   const [bookingFaculty, setBookingFaculty] = useState<FacultyMember | null>(null);
   const [submittingAssignment, setSubmittingAssignment] = useState<Assignment | null>(null);
   const [viewingAssignment, setViewingAssignment] = useState<Assignment | null>(null);
+
+  // Load database content asynchronously on component mounting
+  const refreshDbStates = useCallback(async () => {
+    try {
+      const [p, r, b, f, c, a, n] = await Promise.all([
+        db.getUserProfile(),
+        db.getClassrooms(),
+        db.getBooks(),
+        db.getFaculty(),
+        db.getComplaints(),
+        db.getAssignments(),
+        db.getNotifications()
+      ]);
+      setUserProfile(p);
+      setClassrooms(r);
+      setBooks(b);
+      setFaculty(f);
+      setComplaints(c);
+      setAssignments(a);
+      setNotifications(n);
+    } catch (e) {
+      console.error("Database connection refresh failed:", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshDbStates();
+  }, [refreshDbStates]);
 
   // Click outside listener for dropdowns
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -359,16 +389,6 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
     db.saveChatHistory(messages);
   }, [messages]);
 
-  const refreshDbStates = useCallback(() => {
-    setUserProfile(db.getUserProfile());
-    setClassrooms(db.getClassrooms());
-    setBooks(db.getBooks());
-    setFaculty(db.getFaculty());
-    setComplaints(db.getComplaints());
-    setAssignments(db.getAssignments());
-    setNotifications(db.getNotifications());
-  }, []);
-
   const addToast = useCallback((message: string, variant: Toast["variant"] = "success") => {
     const id = Date.now() + Math.random();
     setToasts(p => [...p, { id, message, variant }]);
@@ -376,10 +396,10 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
   }, []);
 
   // Profile save changes handler
-  const handleSaveProfile = (updatedProfile: UserProfile) => {
+  const handleSaveProfile = async (updatedProfile: UserProfile) => {
     localStorage.setItem("campus_ai_user", JSON.stringify(updatedProfile));
     setUserProfile(updatedProfile);
-    refreshDbStates();
+    await refreshDbStates();
     addToast("Profile details updated successfully!", "success");
     setProfileEditOpen(false);
   };
@@ -393,90 +413,90 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
   };
 
   // Database actions wrapped with refresh & alerts
-  const handleBookRoom = useCallback((id: string) => {
+  const handleBookRoom = useCallback(async (id: string) => {
     const room = classrooms.find(r => r.id === id);
     if (!room) return;
     if (room.isBooked) {
-      db.releaseClassroom(id);
+      await db.releaseClassroom(id);
       addToast(`Booking cancelled for Room ${id}`, "info");
     } else {
-      db.bookClassroom(id);
+      await db.bookClassroom(id);
       addToast(`Successfully booked Room ${id}`, "success");
       confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
     }
-    refreshDbStates();
+    await refreshDbStates();
   }, [classrooms, refreshDbStates, addToast]);
 
-  const handleBorrowBook = useCallback((id: string) => {
+  const handleBorrowBook = useCallback(async (id: string) => {
     const book = books.find(b => b.id === id);
     if (!book) return;
     if (book.available) {
-      db.borrowBook(id);
+      await db.borrowBook(id);
       addToast(`Borrowed '${book.title}' successfully!`, "success");
       confetti({ particleCount: 40, spread: 50, origin: { y: 0.8 } });
     } else {
-      db.returnBook(id);
+      await db.returnBook(id);
       addToast(`Returned '${book.title}' successfully!`, "success");
     }
-    refreshDbStates();
+    await refreshDbStates();
   }, [books, refreshDbStates, addToast]);
 
-  const handleCreateAppointment = useCallback((facultyId: string, timeSlot: string, purpose: string) => {
-    db.bookAppointment(facultyId, timeSlot, purpose);
+  const handleCreateAppointment = useCallback(async (facultyId: string, timeSlot: string, purpose: string) => {
+    await db.bookAppointment(facultyId, timeSlot, purpose);
     addToast("Appointment request submitted!", "success");
     setBookingFaculty(null);
-    refreshDbStates();
+    await refreshDbStates();
   }, [refreshDbStates, addToast]);
 
-  const handleCancelAppointment = useCallback((facultyId: string, aptId: string) => {
-    db.cancelAppointment(facultyId, aptId);
+  const handleCancelAppointment = useCallback(async (facultyId: string, aptId: string) => {
+    await db.cancelAppointment(facultyId, aptId);
     addToast("Appointment request cancelled", "info");
-    refreshDbStates();
+    await refreshDbStates();
   }, [refreshDbStates, addToast]);
 
-  const handleStartAssignment = useCallback((id: string) => {
-    db.updateAssignmentStatus(id, "In Progress");
+  const handleStartAssignment = useCallback(async (id: string) => {
+    await db.updateAssignmentStatus(id, "In Progress");
     addToast("Assignment marked In Progress", "info");
-    refreshDbStates();
+    await refreshDbStates();
   }, [refreshDbStates, addToast]);
 
-  const handleSubmitAssignmentText = useCallback((id: string, text: string) => {
-    db.submitAssignment(id, text);
+  const handleSubmitAssignmentText = useCallback(async (id: string, text: string) => {
+    await db.submitAssignment(id, text);
     setSubmittingAssignment(null);
     addToast("Assignment submitted successfully!", "success");
     confetti({ particleCount: 60, spread: 80 });
 
     // Mock grade feedback loop after 4 seconds
-    setTimeout(() => {
-      db.updateAssignmentStatus(id, "Completed");
-      db.addNotification(
+    setTimeout(async () => {
+      await db.updateAssignmentStatus(id, "Completed");
+      await db.addNotification(
         "Assignment Graded!",
         `Your submission for '${assignments.find(a => a.id === id)?.title}' has been evaluated: A+ (10/10).`,
         "success"
       );
-      refreshDbStates();
+      await refreshDbStates();
       addToast("New grade notification received!", "info");
     }, 4500);
 
-    refreshDbStates();
+    await refreshDbStates();
   }, [assignments, refreshDbStates, addToast]);
 
-  const handleAddComplaintSubmit = useCallback((title: string, category: string, location: string, priority: "Low" | "Medium" | "High", desc: string) => {
-    const created = db.addComplaint(title, category, location, priority, desc);
+  const handleAddComplaintSubmit = useCallback(async (title: string, category: string, location: string, priority: "Low" | "Medium" | "High", desc: string) => {
+    const created = await db.addComplaint(title, category, location, priority, desc);
     addToast(`Complaint ${created.id} registered!`, "success");
-    refreshDbStates();
+    await refreshDbStates();
 
     // Mock status update after 6 seconds
-    setTimeout(() => {
-      db.addComplaintUpdate(created.id, "In Progress", "Technician assigned. Inspection scheduled for tomorrow morning.", "In Progress" as any);
-      refreshDbStates();
+    setTimeout(async () => {
+      await db.addComplaintUpdate(created.id, "In Progress", "Technician assigned. Inspection scheduled for tomorrow morning.");
+      await refreshDbStates();
     }, 6000);
   }, [refreshDbStates, addToast]);
 
-  const handleResetApp = useCallback(() => {
-    db.resetAll();
-    refreshDbStates();
-    const cleanUser = db.getUserProfile();
+  const handleResetApp = useCallback(async () => {
+    await db.resetAll();
+    await refreshDbStates();
+    const cleanUser = await db.getUserProfile();
     setUserProfile(cleanUser);
     localStorage.removeItem("campus_ai_hero_msg");
     setHeroMessage("Your database-backed university companion. Ask the chatbot anything or navigate tabs to manage records.");
@@ -519,46 +539,50 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
     const lowerQ = query.toLowerCase();
     
     // Custom chat borrow command
-    if (lowerQ.includes("borrow")) {
-      const target = books.find(b => lowerQ.includes(b.title.toLowerCase()) || lowerQ.includes(b.id.toLowerCase()));
-      if (target) {
-        if (target.available) {
-          db.borrowBook(target.id);
-          mutatedText = `I have updated our library records and borrowed '${target.title}' for you. Check 'Library' tab.`;
-        } else {
-          mutatedText = `'${target.title}' is already borrowed. You can reserve it or ask when it returns.`;
+    const asyncChatMutation = async () => {
+      if (lowerQ.includes("borrow")) {
+        const target = books.find(b => lowerQ.includes(b.title.toLowerCase()) || lowerQ.includes(b.id.toLowerCase()));
+        if (target) {
+          if (target.available) {
+            await db.borrowBook(target.id);
+            mutatedText = `I have updated our library records and borrowed '${target.title}' for you. Check 'Library' tab.`;
+          } else {
+            mutatedText = `'${target.title}' is already borrowed. You can reserve it or ask when it returns.`;
+          }
+          await refreshDbStates();
         }
-        refreshDbStates();
       }
-    }
-    
-    // Custom chat booking command
-    if (lowerQ.includes("book") && (lowerQ.includes("room") || lowerQ.includes("classroom"))) {
-      const target = classrooms.find(r => lowerQ.includes(r.id.toLowerCase()));
-      if (target) {
-        if (!target.isBooked) {
-          db.bookClassroom(target.id);
-          mutatedText = `I have reserved Room ${target.id} for you. It's now booked.`;
-        } else {
-          mutatedText = `Room ${target.id} is currently occupied.`;
+      
+      // Custom chat booking command
+      if (lowerQ.includes("book") && (lowerQ.includes("room") || lowerQ.includes("classroom"))) {
+        const target = classrooms.find(r => lowerQ.includes(r.id.toLowerCase()));
+        if (target) {
+          if (!target.isBooked) {
+            await db.bookClassroom(target.id);
+            mutatedText = `I have reserved Room ${target.id} for you. It's now booked.`;
+          } else {
+            mutatedText = `Room ${target.id} is currently occupied.`;
+          }
+          await refreshDbStates();
         }
-        refreshDbStates();
       }
-    }
+    };
 
-    setTimeout(() => {
-      setMessages(prev => {
-        const filtered = prev.filter(m => m.id !== aiTypingId);
-        const aiMsg: ChatMessage = {
-          id: Date.now() + 2,
-          role: "ai",
-          text: mutatedText || (intent?.text ?? "I've checked the database for you. Let me know if you would like me to book rooms, check out books, or file maintenance complaints!"),
-          time: now(),
-          type: intent?.type || "text"
-        };
-        return [...filtered, aiMsg];
-      });
-    }, 1500);
+    asyncChatMutation().then(() => {
+      setTimeout(() => {
+        setMessages(prev => {
+          const filtered = prev.filter(m => m.id !== aiTypingId);
+          const aiMsg: ChatMessage = {
+            id: Date.now() + 2,
+            role: "ai",
+            text: mutatedText || (intent?.text ?? "I've checked the database for you. Let me know if you would like me to book rooms, check out books, or file maintenance complaints!"),
+            time: now(),
+            type: intent?.type || "text"
+          };
+          return [...filtered, aiMsg];
+        });
+      }, 1500);
+    });
   }, [input, books, classrooms, refreshDbStates]);
 
   // Global search suggestions matches
@@ -622,7 +646,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
             {/* Hamburger for mobile navigation support */}
             <button 
               onClick={() => setMobileMenuOpen(true)}
-              className="xl:hidden w-9 h-9 rounded-xl flex items-center justify-center transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-350 mr-1"
+              className="xl:hidden w-9 h-9 rounded-xl flex items-center justify-center transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-355 mr-1"
               title="Open Navigation"
             >
               <Menu size={18} />
@@ -646,7 +670,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                   "flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-150",
                   activeTab === n.label
                     ? "bg-blue-600 text-white shadow-sm"
-                    : dark ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800" : "text-slate-650 hover:text-slate-950 hover:bg-slate-100"
+                    : dark ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800" : "text-slate-655 hover:text-slate-950 hover:bg-slate-100"
                 )}>
                 {n.icon}{n.label}
               </button>
@@ -772,7 +796,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                   <div className="flex justify-between items-center mb-3">
                     <h4 className={cn("text-xs font-bold uppercase tracking-wider", txt)}>Notifications</h4>
                     <div className="flex gap-2">
-                      <button onClick={() => { db.clearNotifications(); refreshDbStates(); addToast("Cleared notifications", "info"); }} className="text-[10px] text-rose-500 hover:underline">Clear all</button>
+                      <button onClick={async () => { await db.clearNotifications(); await refreshDbStates(); addToast("Cleared notifications", "info"); }} className="text-[10px] text-rose-500 hover:underline">Clear all</button>
                       <button onClick={() => setNotifOpen(false)} className={cn("text-[10px]", muted)}>Close</button>
                     </div>
                   </div>
@@ -781,7 +805,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                       <p className="text-center text-xs text-slate-400 py-4">No new alerts.</p>
                     ) : (
                       notifications.map(n => (
-                        <div key={n.id} onClick={() => { db.markNotificationRead(n.id); refreshDbStates(); }}
+                        <div key={n.id} onClick={async () => { await db.markNotificationRead(n.id); await refreshDbStates(); }}
                           className={cn("p-2.5 rounded-xl border text-left cursor-pointer transition-all hover:bg-slate-50 dark:hover:bg-slate-700/50",
                             n.read ? "opacity-60 border-slate-100 dark:border-slate-850" : "border-blue-100 bg-blue-50/20 dark:bg-slate-750/30"
                           )}>
@@ -836,21 +860,21 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                   <div className="p-1 space-y-0.5 mt-1">
                     <button 
                       onClick={() => { setProfileEditOpen(true); setProfileMenuOpen(false); }}
-                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors", dark ? "hover:bg-slate-700 text-slate-350" : "hover:bg-slate-50 text-slate-750")}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors", dark ? "hover:bg-slate-800 text-slate-350" : "hover:bg-slate-50 text-slate-755")}
                     >
                       <User size={13} /> View & Edit Profile
                     </button>
                     
                     <button 
                       onClick={() => { setSettingsOpen(true); setProfileMenuOpen(false); }}
-                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors", dark ? "hover:bg-slate-700 text-slate-350" : "hover:bg-slate-50 text-slate-750")}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors", dark ? "hover:bg-slate-800 text-slate-355" : "hover:bg-slate-50 text-slate-755")}
                     >
                       <Settings size={13} /> System Preferences
                     </button>
                     
                     <button 
-                      onClick={() => { handleResetApp(); setProfileMenuOpen(false); }}
-                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors text-rose-500", dark ? "hover:bg-rose-950/20" : "hover:bg-rose-50")}
+                      onClick={async () => { await handleResetApp(); setProfileMenuOpen(false); }}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition-colors text-rose-500", dark ? "hover:bg-rose-955/20" : "hover:bg-rose-50")}
                     >
                       <Trash2 size={13} /> Reset Databases
                     </button>
@@ -859,7 +883,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                     
                     <button 
                       onClick={() => { setProfileMenuOpen(false); onLogout(); }}
-                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30")}
+                      className={cn("w-full text-left px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-955/30")}
                     >
                       <LogOut size={13} /> Sign Out Account
                     </button>
@@ -1031,7 +1055,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                             <div className={cn(
                               "rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-sm text-left",
                               m.role === "ai"
-                                ? cn("rounded-tl-sm", dark ? "bg-slate-800 border border-slate-700 text-slate-100" : "bg-white border border-slate-100 text-slate-800")
+                                ? cn("rounded-tl-sm", dark ? "bg-slate-800 border border-slate-700 text-slate-100" : "bg-white border-slate-100 text-slate-800")
                                 : "bg-blue-600 text-white rounded-tr-sm"
                             )}>
                               {m.text}
@@ -1132,7 +1156,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                     "focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-500",
                     inputBg
                   )}>
-                    <button className="text-slate-400 hover:text-slate-600 transition-colors"
+                    <button className="text-slate-400 hover:text-slate-650 transition-colors"
                       onClick={() => addToast("Mock Document selected for upload", "info")}>
                       <Paperclip size={16} />
                     </button>
@@ -1143,7 +1167,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                       className="flex-1 bg-transparent text-xs placeholder:text-slate-400 outline-none min-w-0" />
                     
                     <button onClick={() => { setInput("Check my attendance percentage"); addToast("Voice dictation simulated", "info"); }}
-                      className="text-slate-400 hover:text-slate-600 transition-colors">
+                      className="text-slate-400 hover:text-slate-650 transition-colors">
                       <Mic size={16} />
                     </button>
                     
@@ -1207,7 +1231,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                     <div className="flex gap-2 mt-5 pt-3 border-t border-slate-100 dark:border-slate-700/50">
                       <button onClick={() => setNavRoom(r)}
                         className={cn("flex-1 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700",
-                          dark ? "hover:bg-slate-700 text-slate-300" : "hover:bg-slate-50 text-slate-700"
+                          dark ? "hover:bg-slate-700 text-slate-300" : "hover:bg-slate-550 text-slate-700"
                         )}>
                         <Navigation size={12} /> Route
                       </button>
@@ -1253,7 +1277,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                         <h3 className={cn("text-sm font-bold leading-tight", txt)}>{b.title}</h3>
                         <p className={cn("text-xs", sub)}>By {b.author} · Rack: <strong className={txt}>{b.rack}</strong></p>
                         <span className={cn("text-[9px] font-semibold px-2 py-0.5 rounded-full inline-block mt-1",
-                          b.available ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400" : "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400"
+                          b.available ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400" : "bg-rose-100 text-rose-700 dark:bg-rose-955 dark:text-rose-400"
                         )}>
                           {b.available ? "Available" : "Borrowed by me"}
                         </span>
@@ -1304,7 +1328,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                           </div>
                         </div>
                         <span className={cn("text-[10px] font-semibold px-2 py-0.5 rounded-full",
-                          f.available ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400" : "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-400"
+                          f.available ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400" : "bg-rose-100 text-rose-700 dark:bg-rose-955 dark:text-rose-400"
                         )}>
                           {f.available ? "In Office" : "In Meeting"}
                         </span>
@@ -1588,9 +1612,9 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                     <div className="flex gap-1.5 items-center">
                       <span className={cn("font-bold", txt)}>{sub.pct}%</span>
                       <div className="flex flex-col gap-0.5">
-                        <button onClick={() => { db.updateAttendanceRecord(sub.name, 1, 1); refreshDbStates(); addToast(`Marked Attended for ${sub.name}`, "success"); }}
+                        <button onClick={async () => { await db.updateAttendanceRecord(sub.name, 1, 1); await refreshDbStates(); addToast(`Marked Attended for ${sub.name}`, "success"); }}
                           className="w-3.5 h-3 bg-emerald-500 hover:bg-emerald-600 rounded text-[8px] text-white font-bold leading-none flex items-center justify-center">+</button>
-                        <button onClick={() => { db.updateAttendanceRecord(sub.name, 0, 1); refreshDbStates(); addToast(`Marked Absent for ${sub.name}`, "error"); }}
+                        <button onClick={async () => { await db.updateAttendanceRecord(sub.name, 0, 1); await refreshDbStates(); addToast(`Marked Absent for ${sub.name}`, "error"); }}
                           className="w-3.5 h-3 bg-rose-500 hover:bg-rose-600 rounded text-[8px] text-white font-bold leading-none flex items-center justify-center">-</button>
                       </div>
                     </div>
@@ -1631,7 +1655,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
           {/* Overlay Backdrop */}
           <div 
             onClick={() => setMobileMenuOpen(false)}
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm transition-opacity duration-300"
+            className="fixed inset-0 bg-slate-955/60 backdrop-blur-sm transition-opacity duration-300"
           />
           
           {/* Drawer Sidebar Content */}
@@ -1678,7 +1702,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                     "w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-bold transition-all",
                     activeTab === n.label
                       ? "bg-blue-600 text-white shadow-sm"
-                      : dark ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800" : "text-slate-650 hover:text-slate-950 hover:bg-slate-100"
+                      : dark ? "text-slate-400 hover:text-slate-200 hover:bg-slate-800" : "text-slate-655 hover:text-slate-950 hover:bg-slate-100"
                   )}
                 >
                   {n.icon}
@@ -1697,7 +1721,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
               </button>
               <button 
                 onClick={() => { setMobileMenuOpen(false); onLogout(); }}
-                className="w-full px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-colors text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/20"
+                className="w-full px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-3 transition-colors text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-955/20"
               >
                 <LogOut size={15} /> Sign Out Account
               </button>
@@ -1777,7 +1801,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
               </div>
 
               <div className="flex gap-2.5 justify-end pt-4 border-t dark:border-slate-700">
-                <button type="button" onClick={() => setProfileEditOpen(false)} className={cn("px-4 py-2 border rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700", txt)}>
+                <button type="button" onClick={() => setProfileEditOpen(false)} className={cn("px-4 py-2 border rounded-xl text-xs font-semibold hover:bg-slate-550 dark:hover:bg-slate-700", txt)}>
                   Cancel
                 </button>
                 <button type="submit" className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-sm">
@@ -1815,12 +1839,12 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
                 <p className="font-bold text-slate-400 uppercase mb-1">Simulate Database Operations</p>
                 <p className="text-[11px] text-slate-400 mb-3 leading-relaxed">Resets all bookings, borrowed catalogs, and submission history back to initial state.</p>
                 <div className="flex gap-2">
-                  <button onClick={handleResetApp}
+                  <button onClick={async () => { await handleResetApp(); }}
                     className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors">
                     <Trash2 size={13} /> Reset Databases
                   </button>
                   <button onClick={() => { setSettingsOpen(false); onLogout(); }}
-                    className="flex-1 py-2.5 border border-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 text-rose-500 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors">
+                    className="flex-1 py-2.5 border border-rose-500 hover:bg-rose-50 dark:hover:bg-rose-955/20 text-rose-500 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-colors">
                     <LogOut size={13} /> Sign Out
                   </button>
                 </div>
@@ -1950,7 +1974,7 @@ function DashboardScreen({ dark, setDark, onLogout }: { dark: boolean; setDark: 
               </div>
               <div className="border-t border-slate-200 dark:border-slate-700 pt-2">
                 <span className={cn("font-semibold", txt)}>Your Submission:</span>
-                <p className="text-[11px] font-mono mt-1 whitespace-pre-wrap max-h-36 overflow-y-auto text-slate-500 bg-white dark:bg-slate-800 p-2 rounded border border-dashed dark:border-slate-700">
+                <p className="text-[11px] font-mono mt-1 whitespace-pre-wrap max-h-36 overflow-y-auto text-slate-505 bg-white dark:bg-slate-800 p-2 rounded border border-dashed dark:border-slate-700">
                   {viewingAssignment.submissionText || "Sample submitted codebase data"}
                 </p>
               </div>

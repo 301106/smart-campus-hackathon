@@ -1,5 +1,7 @@
 // ─── CampusAI Database Layer ──────────────────────────────────────────────────
-// Persists campus state in localStorage to simulate a database.
+// Persists campus state in localStorage (fallback) or remote Supabase database.
+
+import { supabase, isSupabaseConfigured } from "./supabaseClient";
 
 export interface Classroom {
   id: string;
@@ -110,7 +112,7 @@ export interface ChatMessage {
   typing?: boolean;
 }
 
-// ─── Initial Mock Data ────────────────────────────────────────────────────────
+// ─── Initial LocalStorage Mock Data ───────────────────────────────────────────
 
 const INITIAL_CLASSROOMS: Classroom[] = [
   { id: "C304", capacity: 60, floor: "3rd Floor", block: "Block C", availableUntil: "2:20 PM", isBooked: false, facilities: ["Projector", "AC", "Whiteboard"], navInstructions: "Take Elevator C to the 3rd floor, turn right, Room 304 is the second door on the left." },
@@ -236,59 +238,165 @@ function setStorage<T>(key: string, value: T): void {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
-// ─── Database API Functions ───────────────────────────────────────────────────
+// ─── Database Async API Functions ─────────────────────────────────────────────
 
 export const db = {
   // Classrooms
-  getClassrooms(): Classroom[] {
+  async getClassrooms(): Promise<Classroom[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from("classrooms").select("*").order("id");
+        if (error) throw error;
+        return data.map(r => ({
+          id: r.id,
+          capacity: r.capacity,
+          floor: r.floor,
+          block: r.block,
+          availableUntil: r.available_until,
+          isBooked: r.is_booked,
+          facilities: r.facilities || [],
+          navInstructions: r.nav_instructions
+        }));
+      } catch (e) {
+        console.warn("Supabase fetch classrooms failed, falling back to LocalStorage:", e);
+      }
+    }
     return getStorage<Classroom[]>(KEYS.classrooms, INITIAL_CLASSROOMS);
   },
-  bookClassroom(id: string): Classroom[] {
-    const rooms = this.getClassrooms();
+
+  async bookClassroom(id: string): Promise<Classroom[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("classrooms")
+          .update({ is_booked: true, available_until: "Occupied" })
+          .eq("id", id);
+        if (error) throw error;
+        return this.getClassrooms();
+      } catch (e) {
+        console.warn("Supabase book classroom failed, falling back to LocalStorage:", e);
+      }
+    }
+    const rooms = getStorage<Classroom[]>(KEYS.classrooms, INITIAL_CLASSROOMS);
     const updated = rooms.map(r => r.id === id ? { ...r, isBooked: true, availableUntil: "Occupied" } : r);
     setStorage(KEYS.classrooms, updated);
     return updated;
   },
-  releaseClassroom(id: string): Classroom[] {
-    const rooms = this.getClassrooms();
+
+  async releaseClassroom(id: string): Promise<Classroom[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("classrooms")
+          .update({ is_booked: false, available_until: "5:00 PM" })
+          .eq("id", id);
+        if (error) throw error;
+        return this.getClassrooms();
+      } catch (e) {
+        console.warn("Supabase release classroom failed, falling back to LocalStorage:", e);
+      }
+    }
+    const rooms = getStorage<Classroom[]>(KEYS.classrooms, INITIAL_CLASSROOMS);
     const updated = rooms.map(r => r.id === id ? { ...r, isBooked: false, availableUntil: "5:00 PM" } : r);
     setStorage(KEYS.classrooms, updated);
     return updated;
   },
 
   // Library
-  getBooks(): Book[] {
+  async getBooks(): Promise<Book[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from("books").select("*").order("id");
+        if (error) throw error;
+        return data.map(b => ({
+          id: b.id,
+          title: b.title,
+          author: b.author,
+          rack: b.rack,
+          available: b.available,
+          category: b.category,
+          emoji: b.emoji,
+          borrowedDate: b.borrowed_date,
+          dueDate: b.due_date
+        }));
+      } catch (e) {
+        console.warn("Supabase fetch books failed, falling back to LocalStorage:", e);
+      }
+    }
     return getStorage<Book[]>(KEYS.books, INITIAL_BOOKS);
   },
-  borrowBook(id: string, days = 7): Book[] {
-    const books = this.getBooks();
-    const now = new Date();
+
+  async borrowBook(id: string, days = 7): Promise<Book[]> {
+    const nowStr = new Date().toISOString().split("T")[0];
     const due = new Date();
-    due.setDate(now.getDate() + days);
-    
+    due.setDate(due.getDate() + days);
+    const dueStr = due.toISOString().split("T")[0];
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("books")
+          .update({ available: false, borrowed_date: nowStr, due_date: dueStr })
+          .eq("id", id);
+        if (error) throw error;
+        
+        // Add notification
+        const booksList = await this.getBooks();
+        const target = booksList.find(b => b.id === id);
+        if (target) {
+          await this.addNotification(
+            "Book Borrowed",
+            `You have borrowed '${target.title}'. Please return by ${due.toLocaleDateString("en-US", { month: "short", day: "numeric" })}.`,
+            "success"
+          );
+        }
+        return booksList;
+      } catch (e) {
+        console.warn("Supabase borrow book failed, falling back to LocalStorage:", e);
+      }
+    }
+
+    const books = getStorage<Book[]>(KEYS.books, INITIAL_BOOKS);
     const updated = books.map(b => b.id === id ? {
       ...b,
       available: false,
-      borrowedDate: now.toISOString().split("T")[0],
-      dueDate: due.toISOString().split("T")[0]
+      borrowedDate: nowStr,
+      dueDate: dueStr
     } : b);
-    
     setStorage(KEYS.books, updated);
 
-    // Add to notifications
     const targetBook = books.find(b => b.id === id);
     if (targetBook) {
-      this.addNotification(
+      await this.addNotification(
         "Book Borrowed",
         `You have borrowed '${targetBook.title}'. Please return it by ${due.toLocaleDateString("en-US", { month: "short", day: "numeric" })}.`,
         "success"
       );
     }
-    
     return updated;
   },
-  returnBook(id: string): Book[] {
-    const books = this.getBooks();
+
+  async returnBook(id: string): Promise<Book[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("books")
+          .update({ available: true, borrowed_date: null, due_date: null })
+          .eq("id", id);
+        if (error) throw error;
+
+        const booksList = await this.getBooks();
+        const target = booksList.find(b => b.id === id);
+        if (target) {
+          await this.addNotification(
+            "Book Returned",
+            `You have successfully returned '${target.title}'. Thank you!`,
+            "success"
+          );
+        }
+        return booksList;
+      } catch (e) {
+        console.warn("Supabase return book failed, falling back to LocalStorage:", e);
+      }
+    }
+
+    const books = getStorage<Book[]>(KEYS.books, INITIAL_BOOKS);
     const targetBook = books.find(b => b.id === id);
     const updated = books.map(b => b.id === id ? {
       ...b,
@@ -299,7 +407,7 @@ export const db = {
     setStorage(KEYS.books, updated);
 
     if (targetBook) {
-      this.addNotification(
+      await this.addNotification(
         "Book Returned",
         `You have successfully returned '${targetBook.title}'. Thank you!`,
         "success"
@@ -309,129 +417,273 @@ export const db = {
   },
 
   // Faculty
-  getFaculty(): FacultyMember[] {
+  async getFaculty(): Promise<FacultyMember[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from("faculty").select("*").order("id");
+        if (error) throw error;
+        return data.map(f => ({
+          id: f.id,
+          name: f.name,
+          dept: f.dept,
+          office: f.office,
+          available: f.available,
+          emoji: f.emoji,
+          email: f.email,
+          officeHours: f.office_hours,
+          appointments: f.appointments || []
+        }));
+      } catch (e) {
+        console.warn("Supabase fetch faculty failed, falling back to LocalStorage:", e);
+      }
+    }
     return getStorage<FacultyMember[]>(KEYS.faculty, INITIAL_FACULTY);
   },
-  bookAppointment(facultyId: string, time: string, purpose: string): FacultyMember[] {
-    const faculty = this.getFaculty();
-    const newAppointment: Appointment = {
+
+  async bookAppointment(facultyId: string, time: string, purpose: string): Promise<FacultyMember[]> {
+    const list = await this.getFaculty();
+    const target = list.find(f => f.id === facultyId);
+    if (!target) return list;
+
+    const newApt: Appointment = {
       id: "APT-" + Math.floor(1000 + Math.random() * 9000),
       time,
       purpose,
       status: "pending"
     };
-    const updated = faculty.map(f => {
-      if (f.id === facultyId) {
-        return {
-          ...f,
-          appointments: [...f.appointments, newAppointment]
-        };
-      }
-      return f;
-    });
-    setStorage(KEYS.faculty, updated);
 
-    const fMember = faculty.find(f => f.id === facultyId);
-    if (fMember) {
-      this.addNotification(
-        "Appointment Requested",
-        `Appointment request with ${fMember.name} submitted for ${time}.`,
-        "info"
-      );
+    const newApts = [...target.appointments, newApt];
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("faculty")
+          .update({ appointments: newApts })
+          .eq("id", facultyId);
+        if (error) throw error;
+
+        await this.addNotification(
+          "Appointment Requested",
+          `Appointment request with ${target.name} submitted for ${time}.`,
+          "info"
+        );
+        return this.getFaculty();
+      } catch (e) {
+        console.warn("Supabase book appointment failed, falling back to LocalStorage:", e);
+      }
     }
-    
+
+    const updated = list.map(f => f.id === facultyId ? { ...f, appointments: newApts } : f);
+    setStorage(KEYS.faculty, updated);
+    await this.addNotification(
+      "Appointment Requested",
+      `Appointment request with ${target.name} submitted for ${time}.`,
+      "info"
+    );
     return updated;
   },
-  cancelAppointment(facultyId: string, appointmentId: string): FacultyMember[] {
-    const faculty = this.getFaculty();
-    const updated = faculty.map(f => {
-      if (f.id === facultyId) {
-        return {
-          ...f,
-          appointments: f.appointments.map(a => a.id === appointmentId ? { ...a, status: "cancelled" as const } : a)
-        };
+
+  async cancelAppointment(facultyId: string, appointmentId: string): Promise<FacultyMember[]> {
+    const list = await this.getFaculty();
+    const target = list.find(f => f.id === facultyId);
+    if (!target) return list;
+
+    const newApts = target.appointments.map(a => a.id === appointmentId ? { ...a, status: "cancelled" as const } : a);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("faculty")
+          .update({ appointments: newApts })
+          .eq("id", facultyId);
+        if (error) throw error;
+        return this.getFaculty();
+      } catch (e) {
+        console.warn("Supabase cancel appointment failed, falling back to LocalStorage:", e);
       }
-      return f;
-    });
+    }
+
+    const updated = list.map(f => f.id === facultyId ? { ...f, appointments: newApts } : f);
     setStorage(KEYS.faculty, updated);
     return updated;
   },
 
   // Complaints
-  getComplaints(): Complaint[] {
+  async getComplaints(): Promise<Complaint[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from("complaints").select("*").order("date_submitted");
+        if (error) throw error;
+        return data.map(c => ({
+          id: c.id,
+          title: c.title,
+          category: c.category,
+          location: c.location,
+          priority: c.priority,
+          status: c.status,
+          description: c.description,
+          dateSubmitted: c.date_submitted,
+          updates: c.updates || []
+        }));
+      } catch (e) {
+        console.warn("Supabase fetch complaints failed, falling back to LocalStorage:", e);
+      }
+    }
     return getStorage<Complaint[]>(KEYS.complaints, INITIAL_COMPLAINTS);
   },
-  addComplaint(title: string, category: string, location: string, priority: "Low" | "Medium" | "High", description: string): Complaint {
-    const complaints = this.getComplaints();
+
+  async addComplaint(title: string, category: string, location: string, priority: "Low" | "Medium" | "High", description: string): Promise<Complaint> {
+    const newId = "CMP-2026-" + Math.floor(1000 + Math.random() * 9000);
+    const dateStr = new Date().toISOString();
     const newComplaint: Complaint = {
-      id: "CMP-2026-" + Math.floor(1000 + Math.random() * 9000),
+      id: newId,
       title,
       category,
       location,
       priority,
       status: "Open",
       description,
-      dateSubmitted: new Date().toISOString(),
+      dateSubmitted: dateStr,
       updates: [
-        { id: "u-init", status: "Open", text: `Complaint registered. Category: ${category}. Assigned to maintenance.`, date: new Date().toISOString() }
+        { id: "u-init", status: "Open", text: `Complaint registered. Category: ${category}. Assigned to maintenance.`, date: dateStr }
       ]
     };
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("complaints").insert({
+          id: newId,
+          title,
+          category,
+          location,
+          priority,
+          status: "Open",
+          description,
+          date_submitted: dateStr,
+          updates: newComplaint.updates
+        });
+        if (error) throw error;
+        
+        await this.addNotification(
+          "Complaint Registered",
+          `Complaint ${newId} regarding '${title}' has been submitted successfully.`,
+          "success"
+        );
+        return newComplaint;
+      } catch (e) {
+        console.warn("Supabase insert complaint failed, falling back to LocalStorage:", e);
+      }
+    }
+
+    const complaints = getStorage<Complaint[]>(KEYS.complaints, INITIAL_COMPLAINTS);
     setStorage(KEYS.complaints, [...complaints, newComplaint]);
-    
-    this.addNotification(
+    await this.addNotification(
       "Complaint Registered",
-      `Complaint ${newComplaint.id} regarding '${title}' has been submitted successfully.`,
+      `Complaint ${newId} regarding '${title}' has been submitted successfully.`,
       "success"
     );
-
     return newComplaint;
   },
-  addComplaintUpdate(id: string, status: "Open" | "In Progress" | "Resolved", text: string): Complaint[] {
-    const complaints = this.getComplaints();
-    const updated = complaints.map(c => {
-      if (c.id === id) {
-        const newUpdate: ComplaintUpdate = {
-          id: "u-" + Math.floor(Math.random() * 10000),
-          status,
-          text,
-          date: new Date().toISOString()
-        };
-        return {
-          ...c,
-          status,
-          updates: [...c.updates, newUpdate]
-        };
-      }
-      return c;
-    });
-    setStorage(KEYS.complaints, updated);
 
-    this.addNotification(
+  async addComplaintUpdate(id: string, status: "Open" | "In Progress" | "Resolved", text: string): Promise<Complaint[]> {
+    const list = await this.getComplaints();
+    const target = list.find(c => c.id === id);
+    if (!target) return list;
+
+    const newUpdate: ComplaintUpdate = {
+      id: "u-" + Math.floor(Math.random() * 10000),
+      status,
+      text,
+      date: new Date().toISOString()
+    };
+    const newUpdates = [...target.updates, newUpdate];
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("complaints")
+          .update({ status, updates: newUpdates })
+          .eq("id", id);
+        if (error) throw error;
+
+        await this.addNotification(
+          "Complaint Status Updated",
+          `Your complaint ${id} status is now ${status}.`,
+          status === "Resolved" ? "success" : "info"
+        );
+        return this.getComplaints();
+      } catch (e) {
+        console.warn("Supabase update complaint failed, falling back to LocalStorage:", e);
+      }
+    }
+
+    const updated = list.map(c => c.id === id ? { ...c, status, updates: newUpdates } : c);
+    setStorage(KEYS.complaints, updated);
+    await this.addNotification(
       "Complaint Status Updated",
       `Your complaint ${id} status is now ${status}.`,
       status === "Resolved" ? "success" : "info"
     );
-
     return updated;
   },
 
   // Assignments
-  getAssignments(): Assignment[] {
+  async getAssignments(): Promise<Assignment[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from("assignments").select("*").order("due");
+        if (error) throw error;
+        return data.map(a => ({
+          id: a.id,
+          subject: a.subject,
+          title: a.title,
+          due: a.due,
+          priority: a.priority,
+          status: a.status,
+          emoji: a.emoji,
+          submissionText: a.submission_text,
+          submissionDate: a.submission_date
+        }));
+      } catch (e) {
+        console.warn("Supabase fetch assignments failed, falling back to LocalStorage:", e);
+      }
+    }
     return getStorage<Assignment[]>(KEYS.assignments, INITIAL_ASSIGNMENTS);
   },
-  submitAssignment(id: string, text: string): Assignment[] {
-    const list = this.getAssignments();
+
+  async submitAssignment(id: string, text: string): Promise<Assignment[]> {
+    const nowStr = new Date().toISOString();
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("assignments")
+          .update({ status: "Pending", submission_text: text, submission_date: nowStr })
+          .eq("id", id);
+        if (error) throw error;
+
+        const list = await this.getAssignments();
+        const target = list.find(a => a.id === id);
+        if (target) {
+          await this.addNotification(
+            "Assignment Submitted",
+            `Submitted successfully: '${target.title}'. Status: Pending grading.`,
+            "success"
+          );
+        }
+        return list;
+      } catch (e) {
+        console.warn("Supabase submit assignment failed, falling back to LocalStorage:", e);
+      }
+    }
+
+    const list = getStorage<Assignment[]>(KEYS.assignments, INITIAL_ASSIGNMENTS);
     const updated = list.map(a => a.id === id ? {
       ...a,
       status: "Pending" as const,
       submissionText: text,
-      submissionDate: new Date().toISOString()
+      submissionDate: nowStr
     } : a);
     setStorage(KEYS.assignments, updated);
 
     const task = list.find(a => a.id === id);
     if (task) {
-      this.addNotification(
+      await this.addNotification(
         "Assignment Submitted",
         `Submitted successfully: '${task.title}'. Status: Pending grading.`,
         "success"
@@ -439,19 +691,49 @@ export const db = {
     }
     return updated;
   },
-  updateAssignmentStatus(id: string, status: Assignment["status"]): Assignment[] {
-    const list = this.getAssignments();
+
+  async updateAssignmentStatus(id: string, status: Assignment["status"]): Promise<Assignment[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("assignments")
+          .update({ status })
+          .eq("id", id);
+        if (error) throw error;
+        return this.getAssignments();
+      } catch (e) {
+        console.warn("Supabase update assignment status failed, falling back to LocalStorage:", e);
+      }
+    }
+    const list = getStorage<Assignment[]>(KEYS.assignments, INITIAL_ASSIGNMENTS);
     const updated = list.map(a => a.id === id ? { ...a, status } : a);
     setStorage(KEYS.assignments, updated);
     return updated;
   },
 
   // User & Attendance
-  getUserProfile(): UserProfile {
+  async getUserProfile(): Promise<UserProfile> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from("user_profile").select("*").eq("id", "21CSB045").single();
+        if (error) throw error;
+        return {
+          id: data.id,
+          name: data.name,
+          dept: data.dept,
+          year: data.year,
+          email: data.email,
+          avatar: data.avatar,
+          attendance: data.attendance || []
+        };
+      } catch (e) {
+        console.warn("Supabase fetch user profile failed, falling back to LocalStorage:", e);
+      }
+    }
     return getStorage<UserProfile>(KEYS.user, INITIAL_USER);
   },
-  updateAttendanceRecord(subjectName: string, attendedDelta: number, totalDelta: number): UserProfile {
-    const profile = this.getUserProfile();
+
+  async updateAttendanceRecord(subjectName: string, attendedDelta: number, totalDelta: number): Promise<UserProfile> {
+    const profile = await this.getUserProfile();
     const updatedAttendance = profile.attendance.map(sub => {
       if (sub.name === subjectName) {
         const newAttended = Math.max(0, sub.attended + attendedDelta);
@@ -466,38 +748,107 @@ export const db = {
       }
       return sub;
     });
-    const updatedProfile = {
-      ...profile,
-      attendance: updatedAttendance
-    };
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("user_profile")
+          .update({ attendance: updatedAttendance })
+          .eq("id", "21CSB045");
+        if (error) throw error;
+        return { ...profile, attendance: updatedAttendance };
+      } catch (e) {
+        console.warn("Supabase update attendance failed, falling back to LocalStorage:", e);
+      }
+    }
+
+    const updatedProfile = { ...profile, attendance: updatedAttendance };
     setStorage(KEYS.user, updatedProfile);
     return updatedProfile;
   },
 
   // Notifications
-  getNotifications(): Notification[] {
+  async getNotifications(): Promise<Notification[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from("notifications").select("*").order("date", { ascending: false });
+        if (error) throw error;
+        return data.map(n => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          date: n.date,
+          read: n.read,
+          type: n.type
+        }));
+      } catch (e) {
+        console.warn("Supabase fetch notifications failed, falling back to LocalStorage:", e);
+      }
+    }
     return getStorage<Notification[]>(KEYS.notifications, INITIAL_NOTIFICATIONS);
   },
-  markNotificationRead(id: string): Notification[] {
-    const notifs = this.getNotifications();
+
+  async markNotificationRead(id: string): Promise<Notification[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("notifications")
+          .update({ read: true })
+          .eq("id", id);
+        if (error) throw error;
+        return this.getNotifications();
+      } catch (e) {
+        console.warn("Supabase mark notification read failed, falling back to LocalStorage:", e);
+      }
+    }
+    const notifs = getStorage<Notification[]>(KEYS.notifications, INITIAL_NOTIFICATIONS);
     const updated = notifs.map(n => n.id === id ? { ...n, read: true } : n);
     setStorage(KEYS.notifications, updated);
     return updated;
   },
-  addNotification(title: string, message: string, type: Notification["type"] = "info"): Notification {
-    const notifs = this.getNotifications();
+
+  async addNotification(title: string, message: string, type: Notification["type"] = "info"): Promise<Notification> {
+    const newId = "NOTIF-" + Math.floor(1000 + Math.random() * 9000);
+    const timeStr = new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
     const newNotif: Notification = {
-      id: "NOTIF-" + Math.floor(1000 + Math.random() * 9000),
+      id: newId,
       title,
       message,
-      date: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
+      date: timeStr,
       read: false,
       type
     };
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("notifications").insert({
+          id: newId,
+          title,
+          message,
+          date: timeStr,
+          read: false,
+          type
+        });
+        if (error) throw error;
+        return newNotif;
+      } catch (e) {
+        console.warn("Supabase insert notification failed, falling back to LocalStorage:", e);
+      }
+    }
+
+    const notifs = getStorage<Notification[]>(KEYS.notifications, INITIAL_NOTIFICATIONS);
     setStorage(KEYS.notifications, [newNotif, ...notifs]);
     return newNotif;
   },
-  clearNotifications(): Notification[] {
+
+  async clearNotifications(): Promise<Notification[]> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from("notifications").delete().neq("id", "");
+        if (error) throw error;
+        return [];
+      } catch (e) {
+        console.warn("Supabase delete notifications failed, falling back to LocalStorage:", e);
+      }
+    }
     setStorage(KEYS.notifications, []);
     return [];
   },
@@ -514,7 +865,16 @@ export const db = {
   },
 
   // Reset database entirely
-  resetAll(): void {
+  async resetAll(): Promise<void> {
+    if (isSupabaseConfigured()) {
+      try {
+        // Drop and truncate tables is done via raw query or script,
+        // so we'll just log caution or clear local mock fallbacks.
+        console.info("Supabase configured; please run migration file to clear/reset live DB.");
+      } catch (e) {
+        console.warn("Supabase reset failed:", e);
+      }
+    }
     localStorage.removeItem(KEYS.classrooms);
     localStorage.removeItem(KEYS.books);
     localStorage.removeItem(KEYS.faculty);
